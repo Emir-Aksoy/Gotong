@@ -36,12 +36,17 @@ export type ButlerErrorCode =
   | 'life_limit'
   /** Life dossiers (LIFE-M1): dossier revision moved since it was read. */
   | 'life_conflict'
+  /**
+   * Life dossiers: a file exists but could not be read (permissions, I/O, a
+   * directory in its place). Never reported as "empty" — only a missing file is.
+   */
+  | 'life_unreadable'
 
 export class ButlerError extends Error {
   readonly code: ButlerErrorCode
 
-  constructor(code: ButlerErrorCode, message: string) {
-    super(message)
+  constructor(code: ButlerErrorCode, message: string, options?: { cause?: unknown }) {
+    super(message, options)
     this.name = 'ButlerError'
     this.code = code
   }

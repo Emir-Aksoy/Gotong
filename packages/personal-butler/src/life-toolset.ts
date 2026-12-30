@@ -237,6 +237,22 @@ export function createLifeToolsets(opts: LifeToolsetOptions): { core: LlmAgentTo
     }
   }
 
+  /**
+   * 写工具在落盘**之前**被读故障拦下:存储层那句话是按读场景写的(「不代表没有记录」),
+   * 模型照着转述会漏掉更要紧的一半——成员刚说的这条没写进去。这里补上。
+   * 只包落盘前的步骤:落盘之后的失败不经过这里(见 logRecord 的回执)。
+   */
+  const beforeCommit = async <T>(notWritten: string, fn: () => Promise<T>): Promise<T> => {
+    try {
+      return await fn()
+    } catch (err) {
+      if (err instanceof ButlerError && err.code === 'life_unreadable') {
+        throw new ButlerError('life_unreadable', `${err.message}${notWritten}`, { cause: err })
+      }
+      throw err
+    }
+  }
+
   /** 原话门:整句等于成员当轮消息。返回存档用的原话(过长截前 200 字)。 */
   const requireQuote = (raw: unknown): string => {
     if (typeof raw !== 'string' || raw.trim() === '') throw new ButlerError('life_invalid', 'user_quote 不能为空')
@@ -373,20 +389,20 @@ export function createLifeToolsets(opts: LifeToolsetOptions): { core: LlmAgentTo
     const stream = String(args.stream ?? '')
     const said = taskScope.getStore()?.said
     const excerpt = said ? [...said].slice(0, 40).join('') : undefined
-    // 第一次写入即启用(file-first:登记表在 ⇒ 驾驶舱卡出现、后台扫描开始照看)。
-    await archive.ensureRegistry()
-    const { record, target } = await archive.appendRecord({
-      stream,
-      fields: args.fields,
-      at: args.at,
-      ...(typeof args.supersedes === 'string' && args.supersedes ? { supersedes: args.supersedes } : {}),
-      ...(args.retract === true ? { retract: true } : {}),
-      // 没有成员原话的轮次(心跳、长任务分段)记下的值不算成员说的。
-      source: { kind: args.inferred === true || !said ? 'inferred' : 'user', ...(excerpt ? { excerpt } : {}) },
+    const { record, target } = await beforeCommit('这条记录没有写入——也要告诉成员这一条没记上,等能读了再记。', async () => {
+      // 第一次写入即启用(file-first:登记表在 ⇒ 驾驶舱卡出现、后台扫描开始照看)。
+      await archive.ensureRegistry()
+      return archive.appendRecord({
+        stream,
+        fields: args.fields,
+        at: args.at,
+        ...(typeof args.supersedes === 'string' && args.supersedes ? { supersedes: args.supersedes } : {}),
+        ...(args.retract === true ? { retract: true } : {}),
+        // 没有成员原话的轮次(心跳、长任务分段)记下的值不算成员说的。
+        source: { kind: args.inferred === true || !said ? 'inferred' : 'user', ...(excerpt ? { excerpt } : {}) },
+      })
     })
     const domainId = stream.split('.')[0]!
-    const snap = await archive.snapshot(domainId)
-    void refreshView(domainId)
     const fieldsText = Object.entries(record.fields).map(([k, v]) => `${k}=${String(v)}`).join(' ')
     const what = record.retracted
       ? `已撤回 ${target?.id}(原记录 ${target?.at})`
@@ -394,11 +410,19 @@ export function createLifeToolsets(opts: LifeToolsetOptions): { core: LlmAgentTo
     const lines = [what]
     // 回执只带这条流水相关的现状(代码算的)+ 本领域当前提醒,最多三条——够模型顺口告诉成员,
     // 不必再开档案卡。
-    const streamId = findLifeStream(stream)!.stream.id
-    const labels = snap.domain.status.filter((m) => m.stream === streamId).map((m) => `${m.label}:`)
-    const related = snap.statusLines.filter((l) => labels.some((p) => l.startsWith(p))).slice(0, 3)
-    if (related.length) lines.push(`现状:${related.join(';')}`)
-    if (snap.alerts.length) lines.push(`提醒:${snap.alerts.slice(0, 3).map((a) => a.text).join(';')}`)
+    // 记录到这里已经落盘:现状只是顺带的。同一本里别的文件读不到时如实说现状没算出来,
+    // 不能把整次调用报成失败——模型会重记一遍,流水里就多出一条重复的。
+    try {
+      const snap = await archive.snapshot(domainId)
+      const streamId = findLifeStream(stream)!.stream.id
+      const labels = snap.domain.status.filter((m) => m.stream === streamId).map((m) => `${m.label}:`)
+      const related = snap.statusLines.filter((l) => labels.some((p) => l.startsWith(p))).slice(0, 3)
+      if (related.length) lines.push(`现状:${related.join(';')}`)
+      if (snap.alerts.length) lines.push(`提醒:${snap.alerts.slice(0, 3).map((a) => a.text).join(';')}`)
+    } catch (err) {
+      lines.push(`这条已经记下,不要重记。现状这次没算出来:${err instanceof Error ? err.message : String(err)}`)
+    }
+    void refreshView(domainId)
     return text(lines.join('\n'))
   }
 
@@ -478,8 +502,8 @@ export function createLifeToolsets(opts: LifeToolsetOptions): { core: LlmAgentTo
 
     let summary = ''
     const scope = taskScope.getStore()
-    await archive.ensureRegistry()
-    const next = await archive.updateDossier(domainId, args.revision, (d, nextId) => {
+    const revision = args.revision
+    const mutate = (d: LifeDossier, nextId: (prefix: string) => string) => {
       const done = (dossier: LifeDossier, log: string) => {
         summary = log
         return { dossier, log }
@@ -625,6 +649,10 @@ export function createLifeToolsets(opts: LifeToolsetOptions): { core: LlmAgentTo
         'life_invalid',
         `不支持 section=${section} op=${op}。见工具说明里每个分区可用的 op`,
       )
+    }
+    const next = await beforeCommit('档案没有改动——也要告诉成员这次没改成,等能读了再改。', async () => {
+      await archive.ensureRegistry()
+      return archive.updateDossier(domainId, revision, mutate)
     })
     void refreshView(domainId)
     return text(`已更新 ${domain.label}:${summary}(版本 r${next.revision})`)
@@ -639,6 +667,7 @@ export function createLifeToolsets(opts: LifeToolsetOptions): { core: LlmAgentTo
         return await h(args ?? {})
       } catch (err) {
         // 拒绝(校验/上限/冲突/找不到)以友好文本回给模型自行纠正,绝不炸轮。
+        // 档案文件读不出来(life_unreadable)也走这里:模型拿到的是「读不到」,不是一本空档案。
         return text(err instanceof Error ? err.message : String(err), true)
       }
     }

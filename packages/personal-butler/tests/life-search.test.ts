@@ -10,9 +10,10 @@
  *   - 待确认提议不列;推断和导入的记录在展示文本里标出来。
  *   - 没有登记表 ⇒ 空,搜索结果与接入前一样。
  *   - 接进 search_memory / read_memory 后,命中带 `dossier`,内容一改旧版本号就失效。
+ *   - 档案文件读不出来 ⇒ 列举抛错,search_memory 带 `unavailable: ["life"]`,不是悄悄少一面。
  */
 
-import { mkdtempSync, rmSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -451,6 +452,84 @@ describe('search_memory / read_memory 接上档案面', () => {
     expect(out.unavailable).toEqual(['life'])
     // 没要 life 就没有这一面的失败可言。
     expect((await search(tool, { query: 'coffee', stores: ['knowledge'] })).unavailable).toBeUndefined()
+  })
+
+  // 评审实测(2026-12-29):把 project.jsonl 设为不可读,搜索返回 hits: [] 且没有 unavailable——
+  // 存储层把读错误吞成了空流水,列举方根本没机会抛。下面三条用真实档案目录守住这条路。
+  describe('真实档案文件读不出来', () => {
+    const net: MemoryNet = { nodes: [{ id: 'knowledge:shop.md', store: 'knowledge', text: '咖啡店二店 选址笔记', salience: 3 }], edges: [] }
+    const seed = async () => {
+      await archive.ensureRegistry()
+      await archive.appendRecord({ stream: 'career.project', fields: { name: '咖啡店二店', status: '进行' }, source: user })
+      const tool = new MemoryAccessToolset({ net: async () => net, life })
+      const before = await search(tool, { query: '咖啡店二店' })
+      // 夹具自检:坏掉之前档案确实搜得到,否则后面的「没搜到」什么都说明不了。
+      expect(before.hits.map((h) => h.store)).toEqual(['knowledge', 'life'])
+      expect(before.unavailable).toBeUndefined()
+      return { tool, lifeHit: before.hits[1]! }
+    }
+    /** 把文件换成同名目录:读它得到 EISDIR——文件在、但读不出来,任何平台任何用户都一样。 */
+    const blockWithDir = (...rel: string[]) => {
+      const p = join(parent, 'life', ...rel)
+      rmSync(p, { recursive: true, force: true })
+      mkdirSync(p, { recursive: true })
+    }
+    const expectUnavailable = async (tool: MemoryAccessToolset) => {
+      await expect(enumerateLifeSearchNodes(archive)).rejects.toMatchObject({ name: 'ButlerError', code: 'life_unreadable' })
+      const out = await search(tool, { query: '咖啡店二店' })
+      expect(ids(out.hits)).toEqual(['knowledge:shop.md']) // 别的店照常
+      expect(out.unavailable).toEqual(['life'])
+      // 只搜档案时空结果也带着这句:不会读成「档案里没有」。
+      const only = await search(tool, { query: '咖啡店二店', stores: ['life'] })
+      expect(only.hits).toEqual([])
+      expect(only.unavailable).toEqual(['life'])
+    }
+
+    it('流水读不出来:search_memory 带 unavailable,read_memory 说来源不可用', async () => {
+      const { tool, lifeHit } = await seed()
+      blockWithDir('career', 'project.jsonl')
+      await expectUnavailable(tool)
+      const read = await tool.callTool('read_memory', { id: lifeHit.id, revision: lifeHit.revision })
+      expect(read.isError).toBe(true)
+      expect(textOf(read)).toContain('unavailable')
+    })
+
+    it('登记表读不出来:是 unavailable,不是「没启用档案」的空结果', async () => {
+      const { tool } = await seed()
+      blockWithDir('registry.json')
+      await expectUnavailable(tool)
+    })
+
+    it('别的档案的正文读不出来:整面不可用(不是只少那一本的条目)', async () => {
+      const { tool } = await seed()
+      blockWithDir('health', 'dossier.json')
+      await expectUnavailable(tool)
+    })
+
+    // 敏感档案整本不列举,它的文件读不到不该让搜索面报不可用。
+    it('敏感档案的文件读不出来:搜索面不受影响', async () => {
+      const { tool } = await seed()
+      blockWithDir('mind', 'mood.jsonl')
+      blockWithDir('finance', 'dossier.json')
+      const out = await search(tool, { query: '咖啡店二店' })
+      expect(out.hits.map((h) => h.store)).toEqual(['knowledge', 'life'])
+      expect(out.unavailable).toBeUndefined()
+    })
+
+    const canDenyRead = process.platform !== 'win32' && process.getuid?.() !== 0
+    it.skipIf(!canDenyRead)('chmod 000(评审实测的原始场景):带 unavailable;权限恢复后照常搜到', async () => {
+      const { tool } = await seed()
+      const file = join(parent, 'life', 'career', 'project.jsonl')
+      chmodSync(file, 0o000)
+      try {
+        await expectUnavailable(tool)
+      } finally {
+        chmodSync(file, 0o600)
+      }
+      const after = await search(tool, { query: '咖啡店二店' })
+      expect(after.hits.map((h) => h.store)).toEqual(['knowledge', 'life'])
+      expect(after.unavailable).toBeUndefined()
+    })
   })
 
   it('网不可用(访问屏障)时档案面也不放行', async () => {

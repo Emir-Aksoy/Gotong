@@ -4,9 +4,11 @@
  * 承重点:没有登记表就什么都不做(提示词字节不变、不推送);签到只在 21 点窗口、
  * 当天只问一次、已经记过就不问;推送型提醒按稳定 id 只推一次;周一推周回顾并
  * 落 reviews/,同一周不重复;驾驶舱卡能看到「今天已发签到」。
+ * 档案文件读不出来:这一轮不出驾驶舱卡(别的卡照常);扫描记日志后跳过这位成员,
+ * 不给他推任何东西,别的成员照常,下一轮也不崩。
  */
 
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -218,6 +220,200 @@ describe('扫描器', () => {
     // 下一周一,上周一条都没有 ⇒ 不发
     clock = at('2026-10-26T10:00:00')
     await sweeper().runOnce()
+    expect(sent.filter((t) => t.includes('生活档案小结'))).toHaveLength(1)
+  })
+})
+
+describe('档案文件读不出来', () => {
+  /** chmod 用例只在权限位真的拦得住读的地方跑(Windows 不认 POSIX 位,root 无视它)。 */
+  const canDenyRead = process.platform !== 'win32' && process.getuid?.() !== 0
+  /**
+   * 把文件换成同名目录:读它得到 EISDIR——文件在、但读不出来。原文件挪到一旁,
+   * 返回的恢复函数把它放回去(「修好」之后内容还在)。
+   */
+  const blockWithDir = (userId: string, ...rel: string[]) => {
+    const p = join(root, 'user', userId, 'life', ...rel)
+    const aside = `${p}.aside`
+    if (existsSync(p)) renameSync(p, aside)
+    mkdirSync(p, { recursive: true })
+    return () => {
+      rmSync(p, { recursive: true, force: true })
+      if (existsSync(aside)) renameSync(aside, p)
+    }
+  }
+  const capture = () => {
+    const warns: Array<{ msg: string; meta?: Record<string, unknown> }> = []
+    const logger = {
+      info: () => {},
+      error: () => {},
+      debug: () => {},
+      warn: (msg: string, meta?: Record<string, unknown>) => warns.push({ msg, ...(meta ? { meta } : {}) }),
+    } as never
+    return { warns, logger, failed: () => warns.filter((w) => w.msg === 'butler life: member sweep failed') }
+  }
+  const idx = async () => '【知识库索引】x'
+
+  it('驾驶舱卡:登记表读不到 → 不出卡、记一次日志,别的卡照常', async () => {
+    clock = at('2026-10-20T10:00:00')
+    const a = archiveFor()
+    await a.ensureRegistry()
+    const warns: Array<Record<string, unknown> | undefined> = []
+    const card = buildButlerLifeCockpitCard({ archive: a, logger: { warn: (_m, meta) => warns.push(meta) } })
+    expect(await card()).toContain('【生活档案】')
+    const restore = blockWithDir('u1', 'registry.json')
+    expect(await card()).toBeNull()
+    expect(await card()).toBeNull()
+    expect(warns).toHaveLength(1) // 每轮都会调,只记一次
+    expect(String(warns[0]?.err)).toContain('生活档案文件 registry.json 读不出来')
+    expect(await composeStableCards(idx, card)()).toBe('【知识库索引】x')
+    // 修好之后卡回来
+    restore()
+    expect(await card()).toContain('【生活档案】')
+  })
+
+  // 评审实测:今天的 state.json 已经算过(心境还没记录)→ 另一本的文件坏了 → 记一条心境,
+  // 落盘成功但重算失败。留着旧 state.json 的话,卡会一直说心境「暂无记录」。
+  it('驾驶舱卡:写入后重算失败 → 不拿写入之前的旧状态说「暂无记录」;修好后卡上有这条', async () => {
+    clock = at('2026-10-20T10:00:00')
+    const a = archiveFor()
+    await a.ensureRegistry()
+    const card = buildButlerLifeCockpitCard({ archive: a })
+    const mindLine = (text: string | null) => text?.split('\n').find((l) => l.includes('心境与精力')) ?? ''
+    expect(mindLine(await card())).toContain('暂无记录') // 夹具自检:旧状态确实说没记过
+    const restore = blockWithDir('u1', 'finance', 'dossier.json')
+    await a.appendRecord({ stream: 'mind.mood', fields: { mood: 6 }, source: { kind: 'user' } })
+    expect(await card()).toBeNull()
+    restore()
+    const healed = mindLine(await card())
+    expect(healed).toContain('最近记录 10-20')
+    expect(healed).not.toContain('暂无记录')
+  })
+
+  it('驾驶舱卡:换日重算时有流水读不到 → 不出卡,不拿空流水算一张「暂无记录」的卡', async () => {
+    clock = at('2026-10-20T10:00:00')
+    const a = archiveFor()
+    await a.ensureRegistry()
+    await a.appendRecord({ stream: 'health.weight', fields: { kg: 72 }, source: { kind: 'user' } })
+    blockWithDir('u1', 'health', 'weight.jsonl')
+    clock = at('2026-10-21T08:00:00')
+    const card = buildButlerLifeCockpitCard({ archive: archiveFor() })
+    expect(await card()).toBeNull()
+    expect(await composeStableCards(idx, card)()).toBe('【知识库索引】x')
+  })
+
+  // state.json 是派生的:它自己读不出来不等于档案读不出来,重算一份就是真话。
+  it.skipIf(!canDenyRead)('驾驶舱卡:只有 state.json 读不到 → 从流水重算,卡照常', async () => {
+    clock = at('2026-10-20T10:00:00')
+    const a = archiveFor()
+    await a.ensureRegistry()
+    await a.appendRecord({ stream: 'health.weight', fields: { kg: 72 }, source: { kind: 'user' } })
+    const file = join(root, 'user', 'u1', 'life', 'state.json')
+    chmodSync(file, 0o000)
+    const text = await buildButlerLifeCockpitCard({ archive: a })()
+    expect(text).toContain('最近记录 10-20')
+    expect(JSON.parse(readFileSync(file, 'utf8')).today).toBe('2026-10-20') // 重算把它重写成可读的了
+  })
+
+  it('扫描:一位成员的档案读不到 → 记日志跳过他(什么都不推),别的成员照常,下一轮不崩', async () => {
+    clock = at('2026-10-20T21:10:00')
+    await archiveFor('u1').ensureRegistry()
+    await archiveFor('u2').ensureRegistry()
+    const restore = blockWithDir('u1', 'career', 'project.jsonl')
+    const pushed: Array<[string, string]> = []
+    const { logger, failed } = capture()
+    const s = new ButlerLifeSweeper({
+      memoryRoot: root,
+      timeZone: TZ,
+      now: () => clock,
+      logger,
+      push: async (userId, text) => {
+        pushed.push([userId, text])
+        return { delivered: true }
+      },
+    })
+    await s.runOnce()
+    // u1 排在前面、先失败:u2 的签到照发,u1 一条都没有(不会拿空档案去问「今天怎么样」)
+    expect(pushed).toEqual([['u2', LIFE_CHECKIN_TEXT]])
+    const skipped = failed()
+    expect(skipped).toHaveLength(1)
+    expect(skipped[0]!.meta).toMatchObject({ userId: 'u1' })
+    expect(String(skipped[0]!.meta?.err)).toContain('生活档案文件 career/project.jsonl 读不出来')
+    // 没有为 u1 写任何记账:修好之前不会记成「今天问过了」
+    expect(existsSync(join(root, 'user', 'u1', 'life', 'push-state.json'))).toBe(false)
+
+    clock = at('2026-10-20T21:25:00')
+    await s.runOnce()
+    expect(pushed).toHaveLength(1)
+    expect(failed()).toHaveLength(2)
+
+    // 修好之后这位成员恢复正常
+    restore()
+    clock = at('2026-10-20T21:40:00')
+    await s.runOnce()
+    expect(pushed).toEqual([['u2', LIFE_CHECKIN_TEXT], ['u1', LIFE_CHECKIN_TEXT]])
+  })
+
+  it('扫描:登记表读不到同样是跳过并记日志,不是当成「没启用」悄悄略过', async () => {
+    clock = at('2026-10-20T21:10:00')
+    await archiveFor('u1').ensureRegistry()
+    blockWithDir('u1', 'registry.json')
+    const { logger, failed } = capture()
+    await sweeper({ logger }).runOnce()
+    expect(sent).toEqual([])
+    expect(failed()).toHaveLength(1)
+  })
+
+  // `user/` 下散落的普通文件不是成员。读它底下的登记表是 ENOTDIR——读失败如实报错之后,
+  // 不过滤的话每 15 分钟一条「成员扫描失败」的假警告。
+  it('扫描:user/ 下的普通文件(.DS_Store)不当成成员,不产生警告', async () => {
+    clock = at('2026-10-20T21:10:00')
+    await archiveFor('u1').ensureRegistry()
+    writeFileSync(join(root, 'user', '.DS_Store'), 'x')
+    writeFileSync(join(root, 'user', 'notes.txt'), 'x')
+    const { logger, warns } = capture()
+    await sweeper({ logger }).runOnce()
+    expect(sent).toEqual([LIFE_CHECKIN_TEXT])
+    expect(warns).toEqual([])
+  })
+
+  // 提醒先推、记账在最后。周回顾要再读一遍档案:它读失败时,前面已经交出去的提醒也得记下,
+  // 否则修好之后同一条提醒会原样再推一遍。
+  it('扫描:提醒推出去之后周回顾读失败 → 提醒照样记账,修好后不重推', async () => {
+    clock = at('2026-10-14T12:00:00')
+    const a = archiveFor()
+    await a.ensureRegistry()
+    await a.appendRecord({ stream: 'health.weight', fields: { kg: 72 }, source: { kind: 'user' } })
+    for (const d of ['2026-10-16', '2026-10-17', '2026-10-18']) {
+      clock = at(`${d}T12:00:00`)
+      await a.appendRecord({ stream: 'mind.mood', fields: { mood: 3 }, source: { kind: 'user' } })
+    }
+    clock = at('2026-10-19T09:30:00') // 周一,回顾到点
+    const { logger, failed } = capture()
+    let restore: (() => void) | undefined
+    const s = new ButlerLifeSweeper({
+      memoryRoot: root,
+      timeZone: TZ,
+      now: () => clock,
+      logger,
+      push: async (_u, text) => {
+        sent.push(text)
+        // 提醒交出去的那一刻文件坏掉:重算已经过了,周回顾还没读
+        if (!restore) restore = blockWithDir('u1', 'health', 'weight.jsonl')
+        return { delivered: true }
+      },
+    })
+    await s.runOnce()
+    expect(sent).toHaveLength(1)
+    expect(sent[0]).toContain('【心境与精力】')
+    expect(failed()).toHaveLength(1)
+    const ps = JSON.parse(readFileSync(join(root, 'user', 'u1', 'life', 'push-state.json'), 'utf8'))
+    expect(ps.alertsSent).toHaveLength(1)
+    expect(ps.reviewWeek).toBeUndefined() // 回顾没发成,不记成发过
+
+    restore!()
+    clock = at('2026-10-19T09:45:00')
+    await s.runOnce()
+    expect(sent.filter((t) => t.includes('【心境与精力】'))).toHaveLength(1)
     expect(sent.filter((t) => t.includes('生活档案小结'))).toHaveLength(1)
   })
 })

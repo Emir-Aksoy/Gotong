@@ -87,6 +87,15 @@ export interface ButlerLifeCockpitCardOptions {
 /**
  * 稳定段卡 provider。派生状态是昨天算的(日期翻了)就先重算一次,保证卡上的
  * 「截至」与提醒是今天的;其余时候只读盘,字节随盘上状态确定。
+ *
+ * 读失败(存储层抛 `life_unreadable`):登记表读不出来,或者**要重算时**(换日、没有
+ * state.json、写入后重算失败把它删了)有源文件读不出来 → 这一轮不出卡,不炸轮、不拖累别的卡。
+ * 卡自己的降级日志只记一次;存储层每次读失败另有一条 `[life] file unreadable`。
+ * 卡不出现不会让阿同以为「没记过」——那是工具的事:`open_dossier` / `query_records` 这时
+ * 回的是读取故障,不是空档案。
+ *
+ * 不重算的时候卡只读登记表和 state.json:源文件坏了、之后又没有写入,卡照旧用坏之前算好的
+ * 那份渲染(内容是真的,只是没有反映故障)。
  */
 export function buildButlerLifeCockpitCard(opts: ButlerLifeCockpitCardOptions): () => Promise<string | null> {
   let warned = false
@@ -94,7 +103,10 @@ export function buildButlerLifeCockpitCard(opts: ButlerLifeCockpitCardOptions): 
     try {
       const registry = await opts.archive.readRegistry()
       if (!registry) return null
-      let state = await opts.archive.readState()
+      // state.json 是派生的:它自己读不出来不等于档案读不出来——当作没有,从流水和档案重算。
+      // 权限不对时重算会把它原子重写回来;重写不了(路径上是个目录)或源文件读不到时
+      // recomputeState 照样抛,走下面的降级。
+      let state = await opts.archive.readState().catch(() => null)
       if (!state || state.today !== opts.archive.today()) state = await opts.archive.recomputeState()
       const push = await readLifePushState(opts.archive)
       return renderLifeCockpit(registry, state, push.checkin)
@@ -228,7 +240,10 @@ export class ButlerLifeSweeper {
     try {
       let ids: string[]
       try {
-        ids = await readdir(join(this.opts.memoryRoot, 'user'))
+        // 只看目录(与其余扫描器同一口径):`user/` 下散落的普通文件(.DS_Store)不是成员。
+        // 读它底下的登记表得到 ENOTDIR,而读失败现在如实报错——不过滤就是每轮一条假警告。
+        const entries = await readdir(join(this.opts.memoryRoot, 'user'), { withFileTypes: true })
+        ids = entries.filter((e) => e.isDirectory()).map((e) => e.name)
       } catch {
         return
       }
@@ -267,46 +282,50 @@ export class ButlerLifeSweeper {
       time: lifeLocalTime(this.now(), archive.timeZone),
     }
 
-    const checkin = await this.maybeCheckin(userId, registry, state, ps, clock.hour)
-    if (checkin) {
-      next = {
-        ...next,
-        checkin: { lastSentDate: state.today, lastSentTime: clock.time, ...(checkin === 'queued' ? { undelivered: true } : {}) },
+    // 记账放在 finally:后面的步骤抛了(周回顾要再读一遍档案,读失败现在如实抛),前面已经
+    // 交出去的签到和提醒照样记下,否则下一轮会原样再推一遍。错误继续往上,由 runOnce 记日志。
+    try {
+      const checkin = await this.maybeCheckin(userId, registry, state, ps, clock.hour)
+      if (checkin) {
+        next = {
+          ...next,
+          checkin: { lastSentDate: state.today, lastSentTime: clock.time, ...(checkin === 'queued' ? { undelivered: true } : {}) },
+        }
       }
-    }
 
-    if (registry.push.alerts) {
-      const sent = new Set(ps.alertsSent ?? [])
-      const fresh = LIFE_DOMAIN_TEMPLATES.flatMap((d) =>
-        registry.domains.includes(d.id)
-          ? (state.domains[d.id]?.alerts ?? []).filter((a) => a.push && !sent.has(a.id)).map((a) => ({ d, a }))
-          : [],
-      )
-      if (fresh.length > 0) {
-        const text =
-          fresh.length === 1
-            ? `【${fresh[0]!.d.label}】${fresh[0]!.a.text}`
-            : ['生活档案有几件事提醒你:', ...fresh.map(({ d, a }) => `· 【${d.label}】${a.text}`)].join('\n')
-        // 交出即记:底层 outbox 已把失败落盘待重投,再按 15 分钟重推只会在队列里攒重复。
-        await this.opts.push(userId, text)
-        next = { ...next, alertsSent: [...(ps.alertsSent ?? []), ...fresh.map(({ a }) => a.id)].slice(-MAX_ALERT_IDS) }
+      if (registry.push.alerts) {
+        const sent = new Set(ps.alertsSent ?? [])
+        const fresh = LIFE_DOMAIN_TEMPLATES.flatMap((d) =>
+          registry.domains.includes(d.id)
+            ? (state.domains[d.id]?.alerts ?? []).filter((a) => a.push && !sent.has(a.id)).map((a) => ({ d, a }))
+            : [],
+        )
+        if (fresh.length > 0) {
+          const text =
+            fresh.length === 1
+              ? `【${fresh[0]!.d.label}】${fresh[0]!.a.text}`
+              : ['生活档案有几件事提醒你:', ...fresh.map(({ d, a }) => `· 【${d.label}】${a.text}`)].join('\n')
+          // 交出即记:底层 outbox 已把失败落盘待重投,再按 15 分钟重推只会在队列里攒重复。
+          await this.opts.push(userId, text)
+          next = { ...next, alertsSent: [...(ps.alertsSent ?? []), ...fresh.map(({ a }) => a.id)].slice(-MAX_ALERT_IDS) }
+        }
       }
-    }
 
-    const lastWeek = lifeIsoWeekLabel(lifeAddDays(lifeWeekStart(state.today), -7))
-    const isMonday = new Date(`${state.today}T00:00:00Z`).getUTCDay() === 1
-    if (registry.push.review && isMonday && clock.hour >= REVIEW_HOUR && ps.reviewWeek !== lastWeek) {
-      const review = await buildLifeWeeklyReview(archive, registry, state.today)
-      if (!review) {
-        next = { ...next, reviewWeek: lastWeek } // 上周一条记录都没有:不发空回顾,也不再每轮重算
-      } else {
-        await archive.writeDerived(`reviews/${review.week}.md`, review.markdown)
-        await this.opts.push(userId, review.message)
-        next = { ...next, reviewWeek: review.week }
+      const lastWeek = lifeIsoWeekLabel(lifeAddDays(lifeWeekStart(state.today), -7))
+      const isMonday = new Date(`${state.today}T00:00:00Z`).getUTCDay() === 1
+      if (registry.push.review && isMonday && clock.hour >= REVIEW_HOUR && ps.reviewWeek !== lastWeek) {
+        const review = await buildLifeWeeklyReview(archive, registry, state.today)
+        if (!review) {
+          next = { ...next, reviewWeek: lastWeek } // 上周一条记录都没有:不发空回顾,也不再每轮重算
+        } else {
+          await archive.writeDerived(`reviews/${review.week}.md`, review.markdown)
+          await this.opts.push(userId, review.message)
+          next = { ...next, reviewWeek: review.week }
+        }
       }
+    } finally {
+      if (JSON.stringify(next) !== JSON.stringify(ps)) await writeLifePushState(archive, next)
     }
-
-    if (JSON.stringify(next) !== JSON.stringify(ps)) await writeLifePushState(archive, next)
   }
 
   private async maybeCheckin(

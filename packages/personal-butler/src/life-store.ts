@@ -21,10 +21,18 @@
  *
  * 流水里解析不了的行跳过并计数(不改写原文件——原样留给人看);档案 JSON 坏了改名
  * 隔离为 `.corrupt-<ts>` 再从空档案开始,绝不销毁。
+ *
+ * # 读不到不等于没有
+ *
+ * 只有**文件不存在**算空。文件在、但读不出来(权限、EIO、路径上是个目录……)一律抛
+ * `life_unreadable`:吞成空的话,读路径会把成员记过的东西说成没记过;写路径更糟——
+ * 档案和登记表会被一份空内容原子覆盖,流水会从 1 重新编号、撞上已有的 id。
+ * 写入一旦落盘就算成功,之后重算派生状态失败只记日志,并删掉已知过期的 `state.json`
+ * (见 `recomputeAfterWrite`)。
  */
 
-import { appendFile, mkdir, readFile, rename, stat } from 'node:fs/promises'
-import { dirname, join } from 'node:path'
+import { appendFile, mkdir, readFile, rename, rm, stat } from 'node:fs/promises'
+import { dirname, join, relative, sep } from 'node:path'
 
 import { writeFileAtomic } from '@gotong/core'
 
@@ -288,13 +296,30 @@ export function openLifeArchive(opts: OpenLifeArchiveOptions): LifeArchive {
     opts.logger?.warn('[life] corrupt json quarantined', { file, dest, why })
   }
 
-  const readJson = async <T>(file: string): Promise<T | null> => {
-    let raw: string
+  /**
+   * 读一个档案文件。不存在 → null(还没建,就是空);其余读错误抛 `life_unreadable`。
+   * 报错只带相对路径和 errno(这句话会原样回给模型);绝对路径和原始错误进日志与 cause。
+   */
+  const readText = async (file: string): Promise<string | null> => {
     try {
-      raw = await readFile(file, 'utf8')
-    } catch {
-      return null
+      return await readFile(file, 'utf8')
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException | null)?.code
+      if (code === 'ENOENT') return null
+      const why = typeof code === 'string' && code ? code : '未知错误'
+      opts.logger?.warn('[life] file unreadable', { file, code: why, err: String(err) })
+      throw new ButlerError(
+        'life_unreadable',
+        `生活档案文件 ${relative(dir, file).split(sep).join('/')} 读不出来(${why})。这是读取故障,不代表没有记录——` +
+          '如实告诉成员这部分档案暂时读不到、需要检查文件权限或磁盘,不要当成没记过。',
+        { cause: err },
+      )
     }
+  }
+
+  const readJson = async <T>(file: string): Promise<T | null> => {
+    const raw = await readText(file)
+    if (raw === null) return null
     try {
       return JSON.parse(raw) as T
     } catch {
@@ -310,12 +335,10 @@ export function openLifeArchive(opts: OpenLifeArchiveOptions): LifeArchive {
   const readRawLines = async (
     file: string,
   ): Promise<{ records: LifeRecord[]; nextSeq: number; torn: boolean }> => {
-    let raw: string
-    try {
-      raw = await readFile(file, 'utf8')
-    } catch {
-      return { records: [], nextSeq: 1, torn: false }
-    }
+    // 只有文件不存在才从 1 编号:读失败时返回 nextSeq=1 的话,文件其实可写(只写权限、
+    // 一次瞬时的 EMFILE/EIO)就会追加出第二个 `<流水>-1`。
+    const raw = await readText(file)
+    if (raw === null) return { records: [], nextSeq: 1, torn: false }
     const lines = raw.split('\n').filter((l) => l.trim().length > 0)
     const records: LifeRecord[] = []
     let bad = 0
@@ -432,6 +455,27 @@ export function openLifeArchive(opts: OpenLifeArchiveOptions): LifeArchive {
     return state
   }
 
+  /**
+   * 写入落盘之后重算派生状态:失败只记日志,不把已经写成的这次回报成失败。
+   * 重算要读全部五本——别的档案有一个文件读不到,不该让一条已经进了流水的记录报错
+   * (模型会重记一遍,流水里就多出一条重复的)。
+   *
+   * 重算不出来时,盘上那份 `state.json` 是这次写入**之前**算的,已知过期:留着它,驾驶舱卡
+   * 会照着它说刚记过的这本「暂无记录」。所以删掉(派生的,可重算)——读的人看到没有就去
+   * 重算,故障还在就如实不出卡,修好后的第一次重算自动恢复。
+   */
+  const recomputeAfterWrite = async (what: string): Promise<void> => {
+    try {
+      await recomputeUnlocked()
+    } catch (err) {
+      const msg = (e: unknown) => (e instanceof Error ? e.message : String(e))
+      opts.logger?.warn('[life] state recompute failed after write', { dir, what, err: msg(err) })
+      await rm(join(dir, 'state.json'), { force: true }).catch((e: unknown) =>
+        opts.logger?.warn('[life] stale state.json not removed', { dir, err: msg(e) }),
+      )
+    }
+  }
+
   return {
     dir,
     timeZone,
@@ -499,7 +543,7 @@ export function openLifeArchive(opts: OpenLifeArchiveOptions): LifeArchive {
         }
         await mkdir(dirname(file), { recursive: true })
         await appendFile(file, line, 'utf8')
-        await recomputeUnlocked()
+        await recomputeAfterWrite(ref)
         return { record, ...(target ? { target } : {}) }
       }),
 
@@ -532,7 +576,7 @@ export function openLifeArchive(opts: OpenLifeArchiveOptions): LifeArchive {
         const file = join(dir, domain, 'dossier.json')
         await mkdir(dirname(file), { recursive: true })
         await writeFileAtomic(file, `${JSON.stringify(next, null, 2)}\n`)
-        await recomputeUnlocked()
+        await recomputeAfterWrite(`${domain}/dossier.json`)
         return next
       }),
 

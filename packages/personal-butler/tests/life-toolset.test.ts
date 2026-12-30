@@ -7,9 +7,10 @@
  *   - 读取预算:同一内容(按哈希)重复读不再扣、不再给;写入后重查拿到新数;额度用完响亮拒。
  *   - 一等工具描述不点名目录工具(防腐门的结构断言)。
  *   - 拒绝一律以文本回给模型,绝不炸轮。
+ *   - 档案文件读不出来:各入口回的是「读不到」而不是一本空档案;已经落盘的写入不报成失败。
  */
 
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -282,5 +283,106 @@ describe('档案分区更新', () => {
     const md = readFileSync(join(parent, 'life', 'views', '健康.md'), 'utf8')
     expect(md).toContain('generated: true')
     expect(md).toContain('7.5')
+  })
+})
+
+describe('档案文件读不出来', () => {
+  /** chmod 用例只在权限位真的拦得住读的地方跑(Windows 不认 POSIX 位,root 无视它)。 */
+  const canDenyRead = process.platform !== 'win32' && process.getuid?.() !== 0
+  /** 把文件换成同名目录:读它得到 EISDIR——文件在、但读不出来。 */
+  const blockWithDir = (...rel: string[]) => {
+    const p = join(parent, 'life', ...rel)
+    rmSync(p, { recursive: true, force: true })
+    mkdirSync(p, { recursive: true })
+  }
+  const unreadable = (r: LlmToolCallResult, rel: string) => {
+    expect(r.isError).toBe(true)
+    expect(out(r)).toContain(`生活档案文件 ${rel} 读不出来`)
+    expect(out(r)).toContain('不代表没有记录')
+    expect(out(r)).not.toContain(parent) // 绝对路径不进模型上下文
+  }
+
+  it('流水读不到:打开、查询、翻原始记录、追加都如实报错,不是空结果,不炸轮', async () => {
+    await inTask('t1', '72', () => call(core, 'log_record', { stream: 'health.weight', fields: { kg: 72 } }))
+    blockWithDir('health', 'weight.jsonl')
+    await inTask('t2', '我体重多少', async () => {
+      const opened = await call(core, 'open_dossier', { domain: 'health' })
+      unreadable(opened, 'health/weight.jsonl')
+      expect(out(opened)).not.toContain('没有写入') // 读工具不说写入的事
+      unreadable(await call(core, 'query_records', { stream: 'health.weight', agg: 'latest' }), 'health/weight.jsonl')
+      unreadable(await call(core, 'query_records', { stream: 'health.weight', agg: 'count', period: 'all' }), 'health/weight.jsonl')
+      unreadable(await call(arch, 'read_records', { stream: 'health.weight' }), 'health/weight.jsonl')
+      // 写工具在落盘前被拦下:除了「读不到」,还要说清这一条没记上
+      const refused = await call(core, 'log_record', { stream: 'health.weight', fields: { kg: 73 } })
+      unreadable(refused, 'health/weight.jsonl')
+      expect(out(refused)).toContain('这条记录没有写入')
+      // 同一本里别的流水、别的档案照常
+      const sleep = await call(core, 'query_records', { stream: 'health.sleep', agg: 'count', period: 'all' })
+      expect(sleep.isError).toBeUndefined()
+      expect((await call(core, 'open_dossier', { domain: 'career' })).isError).toBeUndefined()
+    })
+  })
+
+  it('记录已落盘、同一本里别的流水读不到:回执仍说已记并说明现状没算出来,不诱导重记', async () => {
+    blockWithDir('health', 'sleep.jsonl')
+    await inTask('t1', '今早 72.4', async () => {
+      const r = await call(core, 'log_record', { stream: 'health.weight', fields: { kg: 72.4 } })
+      expect(r.isError).toBeUndefined()
+      expect(out(r)).toContain('已记 health.weight(id weight-1')
+      expect(out(r)).toContain('这条已经记下,不要重记')
+      expect(out(r)).toContain('生活档案文件 health/sleep.jsonl 读不出来')
+    })
+    expect((await archive.readRecords('health.weight')).map((x) => x.id)).toEqual(['weight-1'])
+  })
+
+  it('档案正文读不到(换成目录):update_dossier 报读取故障,而不是从空档案写起', async () => {
+    blockWithDir('health', 'dossier.json')
+    await inTask('t1', 'x', async () => {
+      const refused = await call(core, 'update_dossier', { domain: 'health', revision: 0, section: 'status_note', op: 'set', text: '平稳' })
+      unreadable(refused, 'health/dossier.json')
+      expect(out(refused)).toContain('档案没有改动')
+      unreadable(await call(core, 'open_dossier', { domain: 'health' }), 'health/dossier.json')
+    })
+  })
+
+  it.skipIf(!canDenyRead)('档案正文权限不对:open_dossier 不显示空档案,update_dossier 带 revision=0 也盖不掉它', async () => {
+    await inTask('t1', '以后体重只记晨起空腹的', () =>
+      call(core, 'update_dossier', {
+        domain: 'health', revision: 0, section: 'protocol', op: 'set', text: '体重只记晨起空腹', user_quote: '以后体重只记晨起空腹的',
+      }),
+    )
+    const file = join(parent, 'life', 'health', 'dossier.json')
+    const before = readFileSync(file, 'utf8')
+    chmodSync(file, 0o000)
+    try {
+      await inTask('t2', 'x', async () => {
+        const card = await call(core, 'open_dossier', { domain: 'health' })
+        unreadable(card, 'health/dossier.json')
+        expect(out(card)).not.toContain('版本 r0')
+        unreadable(
+          await call(core, 'update_dossier', { domain: 'health', revision: 0, section: 'status_note', op: 'set', text: '平稳' }),
+          'health/dossier.json',
+        )
+      })
+    } finally {
+      chmodSync(file, 0o600)
+    }
+    expect(readFileSync(file, 'utf8')).toBe(before)
+  })
+
+  it.skipIf(!canDenyRead)('登记表权限不对:log_record 不写流水,也不拿默认值重建登记表', async () => {
+    await inTask('t1', 'x', () => call(core, 'log_record', { stream: 'health.weight', fields: { kg: 72 } }))
+    const file = join(parent, 'life', 'registry.json')
+    const before = readFileSync(file, 'utf8')
+    chmodSync(file, 0o000)
+    try {
+      await inTask('t2', 'x', async () => {
+        unreadable(await call(core, 'log_record', { stream: 'health.weight', fields: { kg: 73 } }), 'registry.json')
+      })
+    } finally {
+      chmodSync(file, 0o600)
+    }
+    expect(readFileSync(file, 'utf8')).toBe(before)
+    expect((await archive.readRecords('health.weight')).map((x) => x.fields.kg)).toEqual([72])
   })
 })
