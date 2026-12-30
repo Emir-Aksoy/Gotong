@@ -114,6 +114,19 @@ describe('FileInboxStore', () => {
     expect(await store.listPending('user-a')).toEqual([])
   })
 
+  it('delegate on a nonDelegable item throws not_delegable and writes nothing', async () => {
+    await store.write(item({ itemId: 'task-own', userId: 'user-a', nonDelegable: true }))
+    await expect(store.delegate('task-own', 'user-b', { actor: 'user-a', note: 'take it' })).rejects.toMatchObject({
+      code: 'not_delegable',
+    })
+    const after = await store.get('task-own')
+    expect(after).toMatchObject({ userId: 'user-a', status: 'pending', nonDelegable: true })
+    expect(after!.history).toBeUndefined()
+    // The owner can still decide it themselves — the flag restricts WHO, not whether.
+    const resolved = await store.markResolved('task-own', { kind: 'approval', approved: true })
+    expect(resolved.status).toBe('resolved')
+  })
+
   it('delegate on an already-resolved item throws already_resolved', async () => {
     await store.write(item({ itemId: 'task-d2', userId: 'user-a' }))
     await store.markResolved('task-d2', { kind: 'approval', approved: true })

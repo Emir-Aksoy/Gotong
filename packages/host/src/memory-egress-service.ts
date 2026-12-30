@@ -253,15 +253,8 @@ export class MemoryEgressService {
     >,
   ): Promise<EgressResult> {
     const base = { key: caller.credentialId, label: caller.label, tool, ...logExtra }
-    const limited = this.takeCall(caller.credentialId)
-    if (limited !== null) {
-      const last = this.limitedLoggedAt.get(caller.credentialId) ?? -Infinity
-      if (this.now() - last >= 60_000) {
-        this.limitedLoggedAt.set(caller.credentialId, this.now())
-        await this.store.appendLog(caller.userId, { ...base, sources: [], bytes: 0, outcome: 'rate_limited' })
-      }
-      return fail('rate_limited', `rate limit: at most ${EGRESS_CALLS_PER_MINUTE} calls per minute`, limited)
-    }
+    const throttled = await this.throttle(caller, tool, logExtra)
+    if (throttled) return throttled
     const used = await this.usedToday(caller)
     if (used >= EGRESS_DAILY_BYTES) {
       await this.store.appendLog(caller.userId, { ...base, sources: [], bytes: 0, outcome: 'budget_exhausted' })
@@ -395,6 +388,29 @@ export class MemoryEgressService {
   }
 
   /** 记一次调用;超出每分钟上限时返回还要等几秒,否则 `null`。 */
+  /**
+   * 每分钟次数的闸,三个工具共用一个额度。超了返回要交给对方的结果,没超返回 `null`。
+   * 被限流的调用每把钥匙每分钟只记一行——每次都记,一个打转的客户端就能把访问记录刷满。
+   */
+  async throttle(caller: EgressCaller, tool: string, logExtra: { query?: string } = {}): Promise<EgressResult | null> {
+    const limited = this.takeCall(caller.credentialId)
+    if (limited === null) return null
+    const last = this.limitedLoggedAt.get(caller.credentialId) ?? -Infinity
+    if (this.now() - last >= 60_000) {
+      this.limitedLoggedAt.set(caller.credentialId, this.now())
+      await this.store.appendLog(caller.userId, {
+        key: caller.credentialId,
+        label: caller.label,
+        tool,
+        ...logExtra,
+        sources: [],
+        bytes: 0,
+        outcome: 'rate_limited',
+      })
+    }
+    return fail('rate_limited', `rate limit: at most ${EGRESS_CALLS_PER_MINUTE} calls per minute`, limited)
+  }
+
   private takeCall(key: string): number | null {
     const now = this.now()
     const recent = (this.calls.get(key) ?? []).filter((t) => now - t < 60_000)

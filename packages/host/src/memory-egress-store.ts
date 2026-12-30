@@ -185,11 +185,19 @@ export class EgressStore {
     return readState(await this.readJson(join(this.dir(userId), 'state.json')))
   }
 
-  /** 读-改-写一次状态,整个过程在这位成员的串行链上。`change` 返回 false 表示不必写。 */
-  async updateState<T>(userId: string, change: (state: EgressState) => { write: boolean; result: T }): Promise<T> {
+  /**
+   * 读-改-写一次状态,整个过程在这位成员的串行链上。`write: false` 表示不必写。
+   *
+   * `change` 可以是异步的(「先问」要在同一段里核对、建待批项、再记下它)。**里面不能再调本
+   * store 的任何方法**:它们排在同一条链上,等的正是这一段结束。
+   */
+  async updateState<T>(
+    userId: string,
+    change: (state: EgressState) => { write: boolean; result: T } | Promise<{ write: boolean; result: T }>,
+  ): Promise<T> {
     return this.serial(userId, async () => {
       const state = await this.readState(userId)
-      const { write, result } = change(state)
+      const { write, result } = await change(state)
       if (write) await this.writeJson(userId, 'state.json', state)
       return result
     })

@@ -255,6 +255,8 @@ describe('/api/me/inbox', () => {
       ['forbidden', 403],
       ['already_resolved', 409],
       ['invalid_target', 400],
+      // 只能本人决定的项(记忆出口的「先问」):这是「不允许」,不是服务器出错。
+      ['not_delegable', 403],
     ]
     for (const [code, status] of cases) {
       b.inbox.delegateError = { code, message: `${code} boom` }

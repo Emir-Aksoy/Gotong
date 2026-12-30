@@ -1709,6 +1709,7 @@ async function main(): Promise<void> {
     log.info('member task inbox enabled', { capability: HUMAN_CAPABILITY })
   }
   butlerPendingInboxRef = inboxService // A1 — feed the /me pending inbox to the butler待办 card
+  const memoryEgressSurfaces = buildMemoryEgressSurfaces({ hub, identity, inbox: inboxStore, memoryRoot: butlerMemoryRoot, userActivity: butlerUserActivity, push: () => butlerPushRef, logger: log })
 
   // S3-M1 — the resident butler's reminder broker. Registered on the SAME
   // butler-on gate as the `set_reminder` tool (a butler feature; disabling the
@@ -2424,7 +2425,7 @@ async function main(): Promise<void> {
     ...(meDevices ? { devices: meDevices } : {}),
     // EXCH-M1 — envelope import/export; lazy archive under <space>/exchange/.
     meExchange: buildMeExchange({ spaceRoot: space.root, hub }),
-    ...buildMemoryEgressSurfaces({ identity, memoryRoot: butlerMemoryRoot, userActivity: butlerUserActivity, logger: log }),
+    ...memoryEgressSurfaces,
     // Phase 16 — member task inbox; undefined when identity is unwired, in
     // which case /me/inbox degrades (empty list / 503).
     ...(inboxService ? { inbox: inboxService } : {}),

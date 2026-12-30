@@ -3197,9 +3197,10 @@
         : `<input type="text" data-inbox-edit-field placeholder="${ph}" value="${def}">`
       controls = `<div class="me-inbox-edit">${control}<button type="button" class="me-primary-btn" data-inbox-edit="${id}">${t('meInboxSubmit')}</button></div>`
     }
-    // inbox-gov M2 — every pending item can be handed off to another member by
-    // email (a toggle keeps the form out of the way until needed).
-    const delegate = `
+    // inbox-gov M2 — a pending item can be handed off to another member by
+    // email (a toggle keeps the form out of the way until needed). 只能本人决定的项
+    // (服务端标了 nonDelegable)不显示这个入口——接口对它也会拒绝。
+    const delegate = item.nonDelegable === true ? '' : `
       <div class="me-inbox-delegate">
         <button type="button" class="me-link-btn" data-inbox-delegate-toggle="${id}">${t('meInboxDelegateToggle')}</button>
         <div class="me-inbox-delegate-form" data-inbox-delegate-form hidden>

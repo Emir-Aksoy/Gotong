@@ -473,6 +473,8 @@ export interface InboxItemView {
   createdAt: number
   /** inbox-gov M2 — the most recent handoff note, shown to the new assignee. */
   handoffNote?: string
+  /** 只能本人决定的项:界面不显示「转派」,转派接口对它返回 403 `not_delegable`。 */
+  nonDelegable?: true
 }
 
 export interface InboxSurface {

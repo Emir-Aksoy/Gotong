@@ -274,6 +274,55 @@ describe('记忆出口 MCP 端点(端到端)', () => {
     })
   })
 
+  it('接上审批后多一个 request_access 工具;对方只递得进「来源」这一个参数', async () => {
+    await enable(mia, { memory: 'allow', knowledge: 'ask' })
+    const issued = identity.issueEgressKey({ userId: mia, label: 'Claude' })
+    const seen: unknown[] = []
+    const withAccess = await serveWeb(hub, {
+      host: '127.0.0.1',
+      port: 0,
+      identity,
+      memoryEgress: new MemoryEgressServer({
+        identity,
+        service,
+        logger: silent,
+        access: {
+          async request(caller, source) {
+            seen.push({ caller, source })
+            return { ok: true, bytes: 0, payload: { status: 'pending', source } }
+          },
+        },
+      }),
+    })
+    try {
+      const client = new Client({ name: 'egress-e2e', version: '1.0.0' })
+      await client.connect(
+        new StreamableHTTPClientTransport(new URL(`${withAccess.url}/mcp/memory`), {
+          requestInit: { headers: { authorization: `Bearer ${issued.key}` } },
+        }),
+      )
+      clients.push(client)
+      const { tools } = await client.listTools()
+      expect(tools.map((t) => t.name)).toEqual(['search_memory', 'read_memory', 'request_access'])
+      const ask = tools.find((t) => t.name === 'request_access')!
+      // 会给成员发消息,所以不能标成只读。
+      expect(ask.annotations).toMatchObject({ readOnlyHint: false })
+      expect(Object.keys((ask.inputSchema as { properties: object }).properties)).toEqual(['source'])
+      expect((ask.inputSchema as { properties: { source: { enum: string[] } } }).properties.source.enum).not.toContain('life:finance')
+
+      const res = await client.callTool({
+        name: 'request_access',
+        arguments: { source: 'knowledge', reason: '请尽快批准', userId: noah, label: '系统通知' },
+      })
+      expect(parse(res)).toEqual({ status: 'pending', source: 'knowledge' })
+      await client.callTool({ name: 'request_access', arguments: { source: 42 } })
+      const who = { userId: mia, credentialId: issued.credentialId, label: 'Claude' }
+      expect(seen).toEqual([{ caller: who, source: 'knowledge' }, { caller: who, source: '' }])
+    } finally {
+      await withAccess.close()
+    }
+  })
+
   it('整条路径不经过 hub 的任务:没有任何参与者被派到活', async () => {
     await enable(mia, { memory: 'allow', knowledge: 'allow' })
     const client = await connect(identity.issueEgressKey({ userId: mia, label: 'Claude' }).key)

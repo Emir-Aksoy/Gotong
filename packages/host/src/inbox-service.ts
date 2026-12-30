@@ -111,6 +111,8 @@ interface InboxItemView {
   options?: unknown[]
   editField?: unknown
   createdAt: number
+  /** 这一项只能本人决定——界面据此不显示「转派」。 */
+  nonDelegable?: true
   /**
    * inbox-gov M2 — the note from the most recent handoff, so the new assignee
    * sees WHY this landed in their inbox ("handed off with context"). Only the
@@ -288,6 +290,11 @@ export class HostInboxService {
     }
     if (item.status !== 'pending') {
       throw new InboxError('already_resolved', `inbox item '${itemId}' is already ${item.status}`)
+    }
+    // 先于查邮箱拒绝:否则「这一项不能转派」会被「没有这个邮箱」盖住,还顺带让人能试探邮箱。
+    // 权威的那一道在 store 的锁里(同一个判据),这里只是早点说清楚。
+    if (item.nonDelegable === true) {
+      throw new InboxError('not_delegable', `inbox item '${itemId}' can only be decided by its owner`)
     }
 
     // Resolve the target by email, fail-closed. A member can only hand off to a
@@ -496,6 +503,7 @@ function toView(item: InboxItem): InboxItemView {
   if (item.title !== undefined) v.title = item.title
   if (item.options !== undefined) v.options = item.options
   if (item.editField !== undefined) v.editField = item.editField
+  if (item.nonDelegable === true) v.nonDelegable = true
   // Surface the latest handoff note (if any) so the recipient sees the context.
   for (let i = (item.history?.length ?? 0) - 1; i >= 0; i--) {
     const e = item.history![i]!

@@ -242,6 +242,10 @@ export class FileInboxStore implements InboxStore {
         `inbox item '${itemId}' is already ${item.status}`,
       )
     }
+    // 只能本人决定的项不转派。在锁里、在写之前拒绝——这是最底下一层,任何调用方都绕不过去。
+    if (item.nonDelegable === true) {
+      throw new InboxError('not_delegable', `inbox item '${itemId}' can only be decided by its owner`)
+    }
     // Generation guard, inside the lock and before the write (Codex 九轮).
     // Same posture as markResolved: refusing writes nothing at all.
     if (opts.expect && !opts.expect(item)) {

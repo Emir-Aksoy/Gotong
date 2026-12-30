@@ -159,6 +159,17 @@ export interface InboxItem {
    * Unset = "no claim" — render both. Never trust it to mean the opposite.
    */
   titleInPrompt?: true
+  /**
+   * 只能由 `userId` 本人决定,不能转给别人。由写入方在建项时声明(与 `imApprovable` 同一种
+   * 姿态:写入方知道这件事,下游只读这个标记)。
+   *
+   * 为什么需要:转派之后 `userId` 就换成了接手的人,`resolve` 只认当前的 `userId`——对多数
+   * 待批项这正是转派的意义。但有的决定是关于**本人的东西**的(记忆出口的「先问」:要不要让
+   * 外部 agent 读你的档案),换一个人来批,等于别人替你同意读你的记忆。
+   *
+   * 不设 = 可以转派(所有既有的写入方都不设,行为不变)。
+   */
+  nonDelegable?: true
   status: 'pending' | 'resolved'
   /** Set once resolved — the decision the member submitted. */
   decision?: InboxDecision
@@ -254,6 +265,8 @@ export type InboxErrorCode =
   | 'invalid_payload'
   /** inbox-gov M2 — the delegate target is missing, unknown, or the caller itself. */
   | 'invalid_target'
+  /** 这一项声明了 `nonDelegable`:只能本人决定,不能转派。 */
+  | 'not_delegable'
   /**
    * The item id still exists and is still pending, but it is no longer the
    * generation the caller was answering — the row was overwritten by a newer

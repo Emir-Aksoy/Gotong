@@ -1124,7 +1124,7 @@ async function handleMeDelegateInbox(
     const status =
       code === 'not_found'
         ? 404
-        : code === 'forbidden'
+        : code === 'forbidden' || code === 'not_delegable'
           ? 403
           : code === 'already_resolved'
             ? 409
