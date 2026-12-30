@@ -29,6 +29,8 @@ const PREFIX = {
   // `inv_` prefix lets the /invite landing page distinguish them at
   // a glance from other secret shapes.
   invitation: 'inv_',
+  // 记忆出口钥匙:只在 /mcp/memory 有效(见 egress-key-store.ts)。
+  egressKey: 'amx_',
 } as const
 
 export function newSessionToken(): string {
@@ -41,6 +43,10 @@ export function newAdminToken(): string {
 
 export function newApiKey(): string {
   return PREFIX.apiKey + randomBytes(24).toString('base64url')
+}
+
+export function newEgressKey(): string {
+  return PREFIX.egressKey + randomBytes(24).toString('base64url')
 }
 
 export function newInvitationToken(): string {

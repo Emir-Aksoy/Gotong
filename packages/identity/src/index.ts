@@ -145,6 +145,16 @@ export type {
 // Route B P1-M3b — MFA (TOTP) store input types.
 export type { EnrollTotpInput, VerifyTotpInput } from './totp-store.js'
 export {
+  EGRESS_KEY_PREFIX,
+  EGRESS_KEY_DEFAULT_TTL_MS,
+  EGRESS_KEY_MIN_TTL_MS,
+  EGRESS_KEY_MAX_TTL_MS,
+  EGRESS_KEY_MAX_PER_USER,
+  EGRESS_KEY_LABEL_MAX,
+  cleanEgressKeyLabel,
+} from './egress-key-store.js'
+export type { EgressKeyAuth, EgressKeyView, IssueEgressKeyInput, IssuedEgressKey } from './egress-key-store.js'
+export {
   AUDIT_ACTIONS,
   ROLES,
   VAULT_KINDS,

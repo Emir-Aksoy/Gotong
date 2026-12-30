@@ -99,7 +99,7 @@ export interface IdentityCredentialDTO {
   // 'saml' (P1-M5b) are external-IdP links with no replayable secret — listed
   // like any other credential so a member/admin can see & revoke their SSO
   // connections.
-  kind: 'password' | 'admin_token' | 'api_key' | 'oidc' | 'saml'
+  kind: 'password' | 'admin_token' | 'api_key' | 'oidc' | 'saml' | 'egress_key'
   identifier: string
   label: string | null
   createdAt: number

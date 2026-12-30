@@ -35,7 +35,7 @@ export const ROLES: readonly Role[] = [
 // session every other auth path uses (decision D-3: self-built session, not
 // pure SP passthrough — Gotong already owns a complete `Session` model, so
 // OIDC merely bootstraps it).
-export type CredentialKind = 'password' | 'admin_token' | 'api_key' | 'oidc' | 'saml'
+export type CredentialKind = 'password' | 'admin_token' | 'api_key' | 'oidc' | 'saml' | 'egress_key'
 
 export interface User {
   id: string

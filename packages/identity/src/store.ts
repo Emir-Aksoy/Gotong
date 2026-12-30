@@ -54,6 +54,7 @@ import {
 import { IdentityError } from './errors.js'
 import { VaultStore, type VaultMutationReason } from './vault-store.js'
 import { SuspendedTaskStore } from './suspended-task-store.js'
+import { EgressKeyStore, type EgressKeyAuth, type EgressKeyView, type IssueEgressKeyInput, type IssuedEgressKey } from './egress-key-store.js'
 import { LedgerStore } from './ledger-store.js'
 import { PeerSummarySnapshotStore } from './peer-summary-snapshot-store.js'
 import { PeerSummaryAlertRuleStore } from './peer-summary-alert-rule-store.js'
@@ -560,6 +561,7 @@ export class IdentityStore {
   // R13 — suspended_tasks (long-running agent park/resume) extracted to
   // SuspendedTaskStore, which owns the table's 5 eager statements.
   private readonly suspendedTasks: SuspendedTaskStore
+  private readonly egressKeys: EgressKeyStore
 
   // Phase 12 M1 — IM bindings. Two adjacent tables (im_bindings +
   // im_binding_codes) with a small set of hot statements. The bot DM
@@ -761,6 +763,7 @@ export class IdentityStore {
     // R13 — suspended_tasks domain extracted; SuspendedTaskStore prepares
     // its own 5 statements eagerly (same hot-path rationale as before).
     this.suspendedTasks = new SuspendedTaskStore(db)
+    this.egressKeys = new EgressKeyStore(db)
 
     // Phase 12 M1 — IM bindings.
     //
@@ -1182,6 +1185,15 @@ export class IdentityStore {
   revokeCredential(credentialId: string): void {
     this.stmtDeleteCredential.run(credentialId)
   }
+
+  // 记忆出口钥匙(egress_key):只在 /mcp/memory 有效,authenticateToken 找不到这种行。
+  issueEgressKey(input: IssueEgressKeyInput): IssuedEgressKey {
+    if (!this.getUserById(input.userId)) throw new IdentityError({ code: 'user_not_found', message: `user not found: ${input.userId}` })
+    return this.egressKeys.issue(input)
+  }
+  authenticateEgressKey(token: unknown, now?: number): EgressKeyAuth | null { return this.egressKeys.authenticate(token, now) }
+  listEgressKeys(userId: string): EgressKeyView[] { return this.egressKeys.list(userId) }
+  revokeEgressKey(userId: string, credentialId: string): boolean { return this.egressKeys.revoke(userId, credentialId) }
 
   // =====================================================================
   // Authentication

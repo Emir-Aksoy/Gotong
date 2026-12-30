@@ -119,7 +119,8 @@ export interface MemorySpace {
   /** 已取回的 personal-memory 条目(调用方决定取多少)。 */
   readonly entries: readonly MemoryEntry[]
   readonly knowledge?: KnowledgeLibrary
-  readonly notebook?: TaskNotebook
+  /** 只用得到 `list`;收窄后只读的调用方(记忆出口)可以交一个每次重读文件的视图。 */
+  readonly notebook?: Pick<TaskNotebook, 'list'>
   readonly sessions?: ButlerSessionWindow
   readonly dossiers?: LongRunDossierStore
   /** 要列举的长任务档案。档案店按 taskId 寻址,没有「列出全部」。 */

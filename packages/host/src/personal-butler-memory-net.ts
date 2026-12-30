@@ -58,7 +58,7 @@ export interface ButlerMemoryNetOptions {
   readonly userId: string
   readonly recallIndex: Pick<FileBackedInvertedIndex, 'allEntries' | 'assertUsable'>
   readonly knowledge?: KnowledgeLibrary
-  readonly notebook?: TaskNotebook
+  readonly notebook?: Pick<TaskNotebook, 'list'>
   readonly dossiers?: LongRunDossierStore
   /** 缓存存活时间。默认 {@link MEMORY_NET_TTL_MS}；传 0 = 每次都重建（测试用）。 */
   readonly ttlMs?: number

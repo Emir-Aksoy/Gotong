@@ -385,3 +385,23 @@ export {
   type LifeToolsetOptions,
   type LifeTaskLike,
 } from './life-toolset.js'
+// 记忆出口:成员定的「哪些来源可以给外部 agent 读」规则与判定(纯函数)。
+export {
+  EGRESS_POLICY_VERSION,
+  EGRESS_NET_SOURCES,
+  EGRESS_LIFE_PREFIX,
+  egressSources,
+  egressSourceLabel,
+  egressPolicyOff,
+  readEgressPolicy,
+  checkEgressPolicyInput,
+  egressVerdict,
+  egressScope,
+  scopeMemoryNet,
+  scopeLifeNodes,
+  scopeHasLife,
+  type EgressPolicy,
+  type EgressPolicyCheck,
+  type EgressScope,
+  type EgressVerdict,
+} from './memory-egress.js'
