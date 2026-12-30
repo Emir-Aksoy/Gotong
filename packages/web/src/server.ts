@@ -106,6 +106,7 @@ import { handleOAuthConnectorAdminRoute, type OAuthConnectorAdminSurface } from 
 import { handleSamlRoute, type SamlLoginSurface } from './saml-routes.js'
 import { handleSamlAdminRoute, type SamlProviderAdminSurface } from './saml-admin-routes.js'
 import { handleA2aAdminRoute, type A2aAgentAdminSurface } from './a2a-admin-routes.js'
+import { handleMemoryEgressRoute, type MemoryEgressSurface } from './memory-egress-routes.js'
 import { handleSettingRoute, type SettingOpsSurface } from './setting-routes.js'
 import {
   handleWorkflowScheduleRoute,
@@ -389,6 +390,7 @@ export function serveWeb(hub: Hub, opts: WebServerOptions = {}): Promise<WebServ
     uploads: opts.uploads,
     agentCard: opts.agentCard,
     a2aServer: opts.a2aServer,
+    memoryEgress: opts.memoryEgress,
     mcpRegistry: opts.mcpRegistry,
     mcpFederation: opts.mcpFederation,
     peerManifests: opts.peerManifests,
@@ -603,6 +605,7 @@ interface HandlerCtx {
   agentCard: AgentCardSurface | undefined
   /** Phase 18 C-M3 — see WebServerOptions.a2aServer doc above. */
   a2aServer: A2aServerSurface | undefined
+  memoryEgress: MemoryEgressSurface | undefined
   /** #2-M2 — see WebServerOptions.mcpRegistry doc above. */
   mcpRegistry: McpRegistrySurface | undefined
   /** #2-M3.4b — see WebServerOptions.mcpFederation doc above. */
@@ -878,6 +881,8 @@ async function handle(
     await ctx.a2aServer.handle(req, res)
     return
   }
+  // 记忆出口(入站 MCP):同样在 CSRF 门之前、不走 resolveV4Auth——理由见 memory-egress-routes.ts。
+  if (await handleMemoryEgressRoute(ctx.memoryEgress, req, res, path, () => clientIp(ctx, req))) return
 
   // --- Public OIDC login (Route B P1-M4e) -------------------------------
   // BEFORE the CSRF gate and OUTSIDE requireAdmin: these are top-level browser

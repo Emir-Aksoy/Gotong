@@ -123,6 +123,7 @@
     "@gotong/workflow": "workspace:*",
     "@gotong/workflow-assistant": "workspace:*",
     "@anthropic-ai/sdk": "^0.112.3",
+    "@modelcontextprotocol/sdk": "^1.32.1",
     "openai": "^6.48.0",
     "better-sqlite3": "^12.11.1",
     "docx": "^9.15.1",

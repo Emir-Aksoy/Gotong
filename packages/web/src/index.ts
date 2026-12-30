@@ -37,3 +37,4 @@ export type {
   UsageLedgerAggregateRowDTO,
   UsageLedgerGroupBy,
 } from './usage-routes.js'
+export { MEMORY_EGRESS_PATH, type MemoryEgressSurface } from './memory-egress-routes.js'

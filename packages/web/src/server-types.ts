@@ -11,6 +11,7 @@
  * types directly from '../src/server.js').
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
+import type { MemoryEgressSurface } from './memory-egress-routes.js'
 import type {
   GrowthReportsAdminSurface,
   Hub,
@@ -500,6 +501,11 @@ export interface WebServerOptions {
    * domain — see `A2aServerSurface`). When absent, `/a2a` 404s.
    */
   a2aServer?: A2aServerSurface
+  /**
+   * 记忆出口——host 注入的入站 MCP 端点(`POST /mcp/memory`)。成员自己用的外部 agent 凭
+   * 专用钥匙只读地搜索和读取记忆片段;鉴权与协议全在 host。缺席时该路径 404。
+   */
+  memoryEgress?: MemoryEgressSurface
   /**
    * #2-M2 — host-injected hub MCP registry surface. When wired, the
    * `/api/admin/mcp-servers` routes install / list / uninstall MCP

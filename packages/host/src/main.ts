@@ -172,6 +172,7 @@ import { buildAgentRestarter } from './im-credentials-service.js'
 import { buildMePanelData } from './me-panel-data.js'
 import { buildMePanelSurface } from './me-panel-surface.js'
 import { buildMeExchange } from './me-exchange-service.js'
+import { buildMemoryEgressSurfaces } from './memory-egress-wiring.js'
 import { OidcClient } from './oidc-client.js'
 import { OidcLoginService } from './oidc-login-service.js'
 import { createOAuthConnectSurface } from './oauth-connect-service.js'
@@ -2423,6 +2424,7 @@ async function main(): Promise<void> {
     ...(meDevices ? { devices: meDevices } : {}),
     // EXCH-M1 — envelope import/export; lazy archive under <space>/exchange/.
     meExchange: buildMeExchange({ spaceRoot: space.root, hub }),
+    ...buildMemoryEgressSurfaces({ identity, memoryRoot: butlerMemoryRoot, userActivity: butlerUserActivity, logger: log }),
     // Phase 16 — member task inbox; undefined when identity is unwired, in
     // which case /me/inbox degrades (empty list / 503).
     ...(inboxService ? { inbox: inboxService } : {}),
