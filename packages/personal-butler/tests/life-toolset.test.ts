@@ -8,9 +8,10 @@
  *   - 一等工具描述不点名目录工具(防腐门的结构断言)。
  *   - 拒绝一律以文本回给模型,绝不炸轮。
  *   - 档案文件读不出来:各入口回的是「读不到」而不是一本空档案;已经落盘的写入不报成失败。
+ *   - 写不进去:回给模型的是相对路径 + errno 的写入故障,不是带服务器绝对路径的原始错误。
  */
 
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -384,5 +385,61 @@ describe('档案文件读不出来', () => {
     }
     expect(readFileSync(file, 'utf8')).toBe(before)
     expect((await archive.readRecords('health.weight')).map((x) => x.fields.kg)).toEqual([72])
+  })
+})
+
+// 评审实测:流水可读不可写时,模型拿到的是 `EACCES: permission denied, open '/…/life/mind/mood.jsonl'`。
+describe('档案文件写不进去', () => {
+  const canDenyRead = process.platform !== 'win32' && process.getuid?.() !== 0
+  const writeFault = (r: LlmToolCallResult, rel: string, errno: string) => {
+    expect(r.isError).toBe(true)
+    expect(out(r)).toContain(`生活档案文件 ${rel} 写不进去(${errno})`)
+    expect(out(r)).toContain('这次没有写成')
+    expect(out(r)).not.toContain(parent) // 服务器绝对路径不进模型上下文
+    expect(out(r)).not.toContain('已记 ')
+  }
+
+  // 悬空符号链接:读是 ENOENT(还没有记录),写也是 ENOENT。不靠权限位,root 下同样成立。
+  it.skipIf(process.platform === 'win32')('log_record:流水写不进去 → 写入故障的文本,不带绝对路径,不说已记', async () => {
+    mkdirSync(join(parent, 'life', 'mind'), { recursive: true })
+    symlinkSync(join(parent, 'nowhere', 'mood.jsonl'), join(parent, 'life', 'mind', 'mood.jsonl'))
+    await inTask('t1', '今天心情 6 分', async () => {
+      writeFault(await call(core, 'log_record', { stream: 'mind.mood', fields: { mood: 6 } }), 'mind/mood.jsonl', 'ENOENT')
+    })
+    expect(await archive.readRecords('mind.mood')).toEqual([])
+  })
+
+  it.skipIf(!canDenyRead)('log_record:流水可读不可写(评审实测的场景)', async () => {
+    await inTask('t1', '72', () => call(core, 'log_record', { stream: 'health.weight', fields: { kg: 72 } }))
+    const file = join(parent, 'life', 'health', 'weight.jsonl')
+    chmodSync(file, 0o400)
+    try {
+      await inTask('t2', '73', async () => {
+        writeFault(await call(core, 'log_record', { stream: 'health.weight', fields: { kg: 73 } }), 'health/weight.jsonl', 'EACCES')
+        // 读照常:写不进去不影响查
+        expect(out(await call(core, 'query_records', { stream: 'health.weight', agg: 'latest' }))).toContain('kg=72')
+      })
+    } finally {
+      chmodSync(file, 0o600)
+    }
+    expect((await archive.readRecords('health.weight')).map((x) => x.fields.kg)).toEqual([72])
+  })
+
+  it.skipIf(!canDenyRead)('update_dossier:档案目录不可写 → 写入故障的文本,不带绝对路径', async () => {
+    await inTask('t1', 'x', () => call(core, 'log_record', { stream: 'health.weight', fields: { kg: 72 } }))
+    const sub = join(parent, 'life', 'health')
+    chmodSync(sub, 0o500)
+    try {
+      await inTask('t2', 'x', async () => {
+        writeFault(
+          await call(core, 'update_dossier', { domain: 'health', revision: 0, section: 'status_note', op: 'set', text: '平稳' }),
+          'health/dossier.json',
+          'EACCES',
+        )
+      })
+    } finally {
+      chmodSync(sub, 0o700)
+    }
+    expect((await archive.readDossier('health')).revision).toBe(0)
   })
 })

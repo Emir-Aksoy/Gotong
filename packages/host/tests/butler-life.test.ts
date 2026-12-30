@@ -376,6 +376,139 @@ describe('档案文件读不出来', () => {
     expect(warns).toEqual([])
   })
 
+  // 评审实测:push-state.json 读不到被当成「还没记过账」→ 签到照发 → 记账写不回去(路径上是
+  // 目录)→ 下一轮又当成没发过。窗口内每 15 分钟问一遍「今天过得怎么样」。
+  it('扫描:记账文件读不到 → 跳过这位成员并记日志,不当成没推过再推一遍', async () => {
+    clock = at('2026-10-20T21:10:00')
+    await archiveFor('u1').ensureRegistry()
+    const restore = blockWithDir('u1', 'push-state.json')
+    const { logger, failed } = capture()
+    const s = sweeper({ logger })
+    await s.runOnce()
+    clock = at('2026-10-20T21:25:00')
+    await s.runOnce()
+    expect(sent).toEqual([])
+    expect(failed()).toHaveLength(2)
+    expect(failed()[0]!.meta).toMatchObject({ userId: 'u1' })
+    expect(String(failed()[0]!.meta?.err)).toMatch(/^生活档案文件 push-state\.json 读不出来\(E[A-Z]+\)$/)
+
+    restore()
+    clock = at('2026-10-20T21:40:00')
+    await s.runOnce()
+    expect(sent).toEqual([LIFE_CHECKIN_TEXT])
+  })
+
+  it('扫描:还没有记账文件仍然是「没推过」,照常推', async () => {
+    clock = at('2026-10-20T21:10:00')
+    await archiveFor('u1').ensureRegistry()
+    expect(existsSync(join(root, 'user', 'u1', 'life', 'push-state.json'))).toBe(false)
+    await sweeper().runOnce()
+    expect(sent).toEqual([LIFE_CHECKIN_TEXT])
+  })
+
+  // 实测(2026-12-30):目录只读时记账读得到(或还没有)、但写不进去,3 轮扫描发了 3 次签到。
+  // 磁盘满是同一种情形。没写成的账留在内存里,下一轮不重推,并继续试着写。
+  it.skipIf(!canDenyRead)('扫描:记账写不进去 → 这一轮记日志,之后不重推;能写了就补上', async () => {
+    clock = at('2026-10-20T20:00:00')
+    const a = archiveFor()
+    await a.ensureRegistry()
+    await a.recomputeState() // 今天的 state.json 已在盘上:之后重算内容不变,不需要写盘
+    const lifeDir = join(root, 'user', 'u1', 'life')
+    const { logger, failed } = capture()
+    const s = sweeper({ logger })
+    chmodSync(lifeDir, 0o500)
+    try {
+      for (const t of ['21:10', '21:25', '21:40']) {
+        clock = at(`2026-10-20T${t}:00`)
+        await s.runOnce()
+      }
+    } finally {
+      chmodSync(lifeDir, 0o700)
+    }
+    expect(sent).toEqual([LIFE_CHECKIN_TEXT]) // 只问一次
+    expect(failed()).toHaveLength(3) // 每一轮都如实记下「账没写成」
+    expect(existsSync(join(lifeDir, 'push-state.json'))).toBe(false)
+
+    clock = at('2026-10-20T21:55:00')
+    await s.runOnce()
+    expect(sent).toHaveLength(1)
+    expect(failed()).toHaveLength(3)
+    const ps = JSON.parse(readFileSync(join(lifeDir, 'push-state.json'), 'utf8'))
+    expect(ps.checkin).toMatchObject({ lastSentDate: '2026-10-20', lastSentTime: '21:10' })
+  })
+
+  // 内存里的欠账只在「盘上还没有这份账」时有意义。盘上一旦有了同样的内容、或者档案整个没了,
+  // 就得放下——否则之后有人手工清空记账文件,会被内存里的旧账盖回去。
+  describe('内存欠账的了结', () => {
+    const lifeDir = () => join(root, 'user', 'u1', 'life')
+    /** 造出欠账:签到推出去了,记账没写成。返回这台扫描器。 */
+    const owing = async () => {
+      clock = at('2026-10-20T20:00:00')
+      const a = archiveFor()
+      await a.ensureRegistry()
+      await a.recomputeState()
+      const s = sweeper()
+      chmodSync(lifeDir(), 0o500)
+      try {
+        clock = at('2026-10-20T21:10:00')
+        await s.runOnce()
+      } finally {
+        chmodSync(lifeDir(), 0o700)
+      }
+      expect(sent).toEqual([LIFE_CHECKIN_TEXT])
+      expect(existsSync(join(lifeDir(), 'push-state.json'))).toBe(false)
+      return s
+    }
+
+    it.skipIf(!canDenyRead)('盘上被恢复成同样的账 → 欠账了结;之后手工清空记账,不会被旧账盖回去', async () => {
+      const s = await owing()
+      const file = join(lifeDir(), 'push-state.json')
+      writeFileSync(file, `${JSON.stringify({ checkin: { lastSentDate: '2026-10-20', lastSentTime: '21:10' } }, null, 2)}\n`)
+      clock = at('2026-10-20T21:25:00')
+      await s.runOnce()
+      expect(sent).toHaveLength(1)
+      // 运维清空记账:意思就是「当作没推过」。照盘上的来,签到再问一次。
+      rmSync(file)
+      clock = at('2026-10-20T21:40:00')
+      await s.runOnce()
+      expect(sent).toEqual([LIFE_CHECKIN_TEXT, LIFE_CHECKIN_TEXT])
+      expect(JSON.parse(readFileSync(file, 'utf8')).checkin.lastSentTime).toBe('21:40')
+    })
+
+    it.skipIf(!canDenyRead)('档案整个删掉又重建 → 旧欠账不带进新档案', async () => {
+      const s = await owing()
+      rmSync(lifeDir(), { recursive: true })
+      clock = at('2026-10-20T21:25:00')
+      await s.runOnce() // 没有登记表:什么都不做
+      expect(sent).toHaveLength(1)
+      await archiveFor().ensureRegistry()
+      clock = at('2026-10-20T21:40:00')
+      await s.runOnce()
+      expect(sent).toEqual([LIFE_CHECKIN_TEXT, LIFE_CHECKIN_TEXT])
+      expect(JSON.parse(readFileSync(join(lifeDir(), 'push-state.json'), 'utf8')).checkin.lastSentTime).toBe('21:40')
+    })
+  })
+
+  // 记账文件只给卡贡献一行「今天已发出签到」:它读不到时不该丢掉整张卡。
+  it('驾驶舱卡:记账文件读不到 → 照常出卡,只是不带签到提示,记一次日志', async () => {
+    clock = at('2026-10-20T21:10:00')
+    const a = archiveFor()
+    await a.ensureRegistry()
+    await sweeper().runOnce()
+    const warns: string[] = []
+    const card = buildButlerLifeCockpitCard({ archive: a, logger: { warn: (msg) => warns.push(msg) } })
+    expect(await card()).toContain('今天 21:10已发出心境签到') // 夹具自检
+    const restore = blockWithDir('u1', 'push-state.json')
+    for (let i = 0; i < 2; i++) {
+      const text = await card()
+      expect(text).toContain('【生活档案】')
+      expect(text).not.toContain('已发出心境签到')
+    }
+    expect(warns).toEqual(['butler life cockpit card: push state unreadable, check-in hint omitted'])
+    restore()
+    expect(await card()).toContain('今天 21:10已发出心境签到')
+  })
+
   // 提醒先推、记账在最后。周回顾要再读一遍档案:它读失败时,前面已经交出去的提醒也得记下,
   // 否则修好之后同一条提醒会原样再推一遍。
   it('扫描:提醒推出去之后周回顾读失败 → 提醒照样记账,修好后不重推', async () => {

@@ -4,10 +4,11 @@
  * 承重点:追加只增不改(更正走取代);档案带版本号,旧版本写不进;上限响亮拒;
  * 坏文件隔离不炸;并发写串行(id 不撞);派生状态无变化不写盘;
  * 驾驶舱卡字节确定、有顶、没有登记表就不出现;
- * 读不到不等于没有——只有文件不存在算空,读失败抛 life_unreadable,且绝不拿空内容去写。
+ * 读不到不等于没有——只有文件不存在算空,读失败抛 life_unreadable,且绝不拿空内容去写;
+ * 写不进去抛 life_unwritable。两种报错都只带相对路径,服务器绝对路径不进模型上下文。
  */
 
-import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync, mkdirSync } from 'node:fs'
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -487,5 +488,86 @@ describe('读不到不等于没有', () => {
     // 故障修好:第一次重算就把刚才那条算进去
     rmSync(join(dir, 'finance', 'dossier.json'), { recursive: true })
     expect((await a.recomputeState()).domains.mind).toMatchObject({ records: 1, lastAt: '2026-10-20' })
+  })
+})
+
+// 写失败时 Node 的原始错误是 `EACCES: permission denied, open '/srv/…/life/health/weight.jsonl'`,
+// 工具层把它原样回给模型。存储层改抛 life_unwritable:相对路径 + errno,其余进日志与 cause。
+describe('写不进去如实报错', () => {
+  const weight = (kg: number) => ({ stream: 'health.weight', fields: { kg }, source: { kind: 'user' } as const })
+  const caught = (p: Promise<unknown>) => p.then(() => undefined, (e: unknown) => e as ButlerError)
+
+  it.skipIf(!canDenyRead)('流水可读不可写:追加抛 life_unwritable,只带相对路径,文件不动', async () => {
+    const warns: Array<{ msg: string; meta?: Record<string, unknown> }> = []
+    const a = open({ logger: { warn: (msg, meta) => warns.push({ msg, ...(meta ? { meta } : {}) }) } })
+    await a.appendRecord(weight(70))
+    const file = join(dir, 'health', 'weight.jsonl')
+    const before = readFileSync(file, 'utf8')
+    chmodSync(file, 0o400)
+    let err: ButlerError | undefined
+    try {
+      err = await caught(a.appendRecord(weight(71)))
+    } finally {
+      chmodSync(file, 0o600)
+    }
+    expect(err).toBeInstanceOf(ButlerError)
+    expect(err!.code).toBe('life_unwritable')
+    expect(err!.message).toContain('生活档案文件 health/weight.jsonl 写不进去(EACCES)')
+    expect(err!.message).toContain('这次没有写成')
+    expect(err!.message).not.toContain(parent)
+    expect((err!.cause as NodeJS.ErrnoException).code).toBe('EACCES')
+    expect(warns.find((w) => w.msg === '[life] file unwritable')?.meta).toMatchObject({ file, code: 'EACCES' })
+    expect(readFileSync(file, 'utf8')).toBe(before)
+    expect((await a.appendRecord(weight(71))).record.id).toBe('weight-2')
+  })
+
+  // 悬空符号链接:读它是 ENOENT(= 还没有记录),往里写也是 ENOENT(目标的目录不存在)。
+  // 不靠权限位,root 下同样成立。
+  it.skipIf(process.platform === 'win32')('流水写不进去(悬空符号链接):同样是 life_unwritable,不是带绝对路径的原始错误', async () => {
+    const a = open()
+    mkdirSync(join(dir, 'mind'), { recursive: true })
+    symlinkSync(join(parent, 'nowhere', 'mood.jsonl'), join(dir, 'mind', 'mood.jsonl'))
+    const err = await caught(a.appendRecord({ stream: 'mind.mood', fields: { mood: 6 }, source: { kind: 'user' } }))
+    expect(err).toBeInstanceOf(ButlerError)
+    expect(err!.code).toBe('life_unwritable')
+    expect(err!.message).toContain('生活档案文件 mind/mood.jsonl 写不进去(ENOENT)')
+    expect(err!.message).not.toContain(parent)
+    expect(await a.readRecords('mind.mood')).toEqual([])
+  })
+
+  it.skipIf(!canDenyRead)('档案目录不可写:update 抛 life_unwritable,版本不前进,不留临时文件', async () => {
+    const a = open()
+    const sub = join(dir, 'health')
+    mkdirSync(sub, { recursive: true })
+    chmodSync(sub, 0o500)
+    let err: ButlerError | undefined
+    try {
+      err = await caught(a.updateDossier('health', 0, (d) => ({ dossier: { ...d, statusNote: { text: '平稳', at: '2026-10-20' } }, log: 'note' })))
+    } finally {
+      chmodSync(sub, 0o700)
+    }
+    expect(err).toBeInstanceOf(ButlerError)
+    expect(err!.code).toBe('life_unwritable')
+    expect(err!.message).toContain('生活档案文件 health/dossier.json 写不进去(EACCES)')
+    expect(err!.message).not.toContain(parent)
+    expect(readdirSync(sub)).toEqual([])
+    expect((await a.readDossier('health')).revision).toBe(0)
+  })
+
+  it.skipIf(!canDenyRead)('登记表写不进去:ensureRegistry 抛 life_unwritable', async () => {
+    const a = open()
+    mkdirSync(dir, { recursive: true })
+    chmodSync(dir, 0o500)
+    let err: ButlerError | undefined
+    try {
+      err = await caught(a.ensureRegistry())
+    } finally {
+      chmodSync(dir, 0o700)
+    }
+    expect(err).toBeInstanceOf(ButlerError)
+    expect(err!.code).toBe('life_unwritable')
+    expect(err!.message).toContain('生活档案文件 registry.json 写不进去(EACCES)')
+    expect(err!.message).not.toContain(parent)
+    expect(await a.readRegistry()).toBeNull()
   })
 })

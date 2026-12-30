@@ -41,6 +41,11 @@ export type ButlerErrorCode =
    * directory in its place). Never reported as "empty" — only a missing file is.
    */
   | 'life_unreadable'
+  /**
+   * Life dossiers: a write of member data (record / dossier / registry) failed
+   * (permissions, disk full, read-only FS). Nothing was committed.
+   */
+  | 'life_unwritable'
 
 export class ButlerError extends Error {
   readonly code: ButlerErrorCode

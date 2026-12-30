@@ -24,6 +24,7 @@ import { join } from 'node:path'
 
 import type { Logger } from '@gotong/core'
 import {
+  ButlerError,
   LIFE_DOMAIN_TEMPLATES,
   lifeAddDays,
   lifeIsoWeekLabel,
@@ -62,9 +63,27 @@ export interface LifePushState {
 
 const pushStateFile = (archive: LifeArchive) => join(archive.dir, 'push-state.json')
 
+/**
+ * 只有文件不存在算「还没记过账」。在但读不出来(权限、EIO、路径上是个目录)抛
+ * `life_unreadable`:当成空的话,扫描会把已经推过的提醒和今天的签到当成没推过再推一遍;
+ * 记账又写不回去时(路径上是目录),就是每 15 分钟重推一次,没有尽头。
+ * 内容解析不了仍按空处理(现状):下一次记账会把它整份重写,代价是重推一轮。
+ */
 export async function readLifePushState(archive: LifeArchive): Promise<LifePushState> {
+  let text: string
   try {
-    const raw = JSON.parse(await readFile(pushStateFile(archive), 'utf8')) as LifePushState
+    text = await readFile(pushStateFile(archive), 'utf8')
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | null)?.code
+    if (code === 'ENOENT') return {}
+    throw new ButlerError(
+      'life_unreadable',
+      `生活档案文件 push-state.json 读不出来(${typeof code === 'string' && code ? code : '未知错误'})`,
+      { cause: err },
+    )
+  }
+  try {
+    const raw = JSON.parse(text) as LifePushState
     return raw && typeof raw === 'object' ? raw : {}
   } catch {
     return {}
@@ -99,6 +118,7 @@ export interface ButlerLifeCockpitCardOptions {
  */
 export function buildButlerLifeCockpitCard(opts: ButlerLifeCockpitCardOptions): () => Promise<string | null> {
   let warned = false
+  let warnedPush = false
   return async () => {
     try {
       const registry = await opts.archive.readRegistry()
@@ -108,7 +128,15 @@ export function buildButlerLifeCockpitCard(opts: ButlerLifeCockpitCardOptions): 
       // recomputeState 照样抛,走下面的降级。
       let state = await opts.archive.readState().catch(() => null)
       if (!state || state.today !== opts.archive.today()) state = await opts.archive.recomputeState()
-      const push = await readLifePushState(opts.archive)
+      // 记账文件只给卡贡献一行「今天已发出签到」。它读不出来时照常出卡、不带这一行并记一次
+      // 日志——不为一行提示丢掉整张卡。(扫描那边读不到是另一回事:整轮跳过,见 sweepUser。)
+      const push = await readLifePushState(opts.archive).catch((err: unknown): LifePushState => {
+        if (!warnedPush) {
+          warnedPush = true
+          opts.logger?.warn?.('butler life cockpit card: push state unreadable, check-in hint omitted', { err: String(err) })
+        }
+        return {}
+      })
       return renderLifeCockpit(registry, state, push.checkin)
     } catch (err) {
       if (!warned) {
@@ -208,6 +236,11 @@ export class ButlerLifeSweeper {
   private readonly now: () => number
   private timer?: ReturnType<typeof setInterval>
   private running = false
+  /**
+   * 推出去了但记账没写成(磁盘满、目录只读)的那份账,按成员留在内存里。没有它,下一轮从盘上
+   * 读到的还是旧账,同一条签到和提醒每 15 分钟再推一遍。进程重启会丢——那时最多再推一轮。
+   */
+  private readonly unsaved = new Map<string, LifePushState>()
 
   constructor(opts: ButlerLifeSweeperOptions) {
     this.opts = opts
@@ -273,9 +306,14 @@ export class ButlerLifeSweeper {
       logger: this.opts.logger,
     })
     const registry = await archive.readRegistry()
-    if (!registry) return
+    if (!registry) {
+      this.unsaved.delete(userId) // 档案没了(或重建前):欠着的旧账不带进新档案
+      return
+    }
     const state = await archive.recomputeState()
-    const ps = await readLifePushState(archive)
+    const disk = await readLifePushState(archive)
+    // 上一轮没写成的账以内存里那份为准(它是当时的盘上内容加上已经交出去的推送)。
+    const ps = this.unsaved.get(userId) ?? disk
     let next: LifePushState = { ...ps }
     const clock = this.opts.memberClock?.(this.now()) ?? {
       hour: lifeLocalHour(this.now(), archive.timeZone),
@@ -324,7 +362,20 @@ export class ButlerLifeSweeper {
         }
       }
     } finally {
-      if (JSON.stringify(next) !== JSON.stringify(ps)) await writeLifePushState(archive, next)
+      // 和盘上的比,不是和 ps 比:上一轮没写成的账,这一轮没有新推送也要再试着写下去。
+      if (JSON.stringify(next) !== JSON.stringify(disk)) {
+        try {
+          await writeLifePushState(archive, next)
+          this.unsaved.delete(userId)
+        } catch (err) {
+          this.unsaved.set(userId, next)
+          throw err
+        }
+      } else {
+        // 盘上已经是这份账(比如有人从备份恢复了同样的内容):欠账了结。留着它的话,之后有人
+        // 手工清空或改动记账文件,会被内存里的旧账盖回去。
+        this.unsaved.delete(userId)
+      }
     }
   }
 

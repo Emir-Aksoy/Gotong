@@ -241,6 +241,7 @@ export function createLifeToolsets(opts: LifeToolsetOptions): { core: LlmAgentTo
    * 写工具在落盘**之前**被读故障拦下:存储层那句话是按读场景写的(「不代表没有记录」),
    * 模型照着转述会漏掉更要紧的一半——成员刚说的这条没写进去。这里补上。
    * 只包落盘前的步骤:落盘之后的失败不经过这里(见 logRecord 的回执)。
+   * 写不进去(`life_unwritable`)不用补:存储层那句话本身就说了这次没有写成。
    */
   const beforeCommit = async <T>(notWritten: string, fn: () => Promise<T>): Promise<T> => {
     try {
@@ -667,7 +668,8 @@ export function createLifeToolsets(opts: LifeToolsetOptions): { core: LlmAgentTo
         return await h(args ?? {})
       } catch (err) {
         // 拒绝(校验/上限/冲突/找不到)以友好文本回给模型自行纠正,绝不炸轮。
-        // 档案文件读不出来(life_unreadable)也走这里:模型拿到的是「读不到」,不是一本空档案。
+        // 档案文件读不出来 / 写不进去(life_unreadable / life_unwritable)也走这里:模型拿到的是
+        // 故障本身(相对路径 + errno),不是一本空档案,也不是带服务器绝对路径的原始错误。
         return text(err instanceof Error ? err.message : String(err), true)
       }
     }

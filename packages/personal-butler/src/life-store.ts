@@ -29,6 +29,9 @@
  * 档案和登记表会被一份空内容原子覆盖,流水会从 1 重新编号、撞上已有的 id。
  * 写入一旦落盘就算成功,之后重算派生状态失败只记日志,并删掉已知过期的 `state.json`
  * (见 `recomputeAfterWrite`)。
+ *
+ * 写不进去同理:流水、档案正文、登记表的落盘失败抛 `life_unwritable`。两种错误都只带
+ * 相对路径和 errno——这句话会原样回给模型,服务器的绝对路径只进日志与 cause。
  */
 
 import { appendFile, mkdir, readFile, rename, rm, stat } from 'node:fs/promises'
@@ -296,6 +299,12 @@ export function openLifeArchive(opts: OpenLifeArchiveOptions): LifeArchive {
     opts.logger?.warn('[life] corrupt json quarantined', { file, dest, why })
   }
 
+  const relOf = (file: string) => relative(dir, file).split(sep).join('/')
+  const errnoOf = (err: unknown): string => {
+    const code = (err as NodeJS.ErrnoException | null)?.code
+    return typeof code === 'string' && code ? code : '未知错误'
+  }
+
   /**
    * 读一个档案文件。不存在 → null(还没建,就是空);其余读错误抛 `life_unreadable`。
    * 报错只带相对路径和 errno(这句话会原样回给模型);绝对路径和原始错误进日志与 cause。
@@ -304,14 +313,34 @@ export function openLifeArchive(opts: OpenLifeArchiveOptions): LifeArchive {
     try {
       return await readFile(file, 'utf8')
     } catch (err) {
-      const code = (err as NodeJS.ErrnoException | null)?.code
-      if (code === 'ENOENT') return null
-      const why = typeof code === 'string' && code ? code : '未知错误'
+      if ((err as NodeJS.ErrnoException | null)?.code === 'ENOENT') return null
+      const why = errnoOf(err)
       opts.logger?.warn('[life] file unreadable', { file, code: why, err: String(err) })
       throw new ButlerError(
         'life_unreadable',
-        `生活档案文件 ${relative(dir, file).split(sep).join('/')} 读不出来(${why})。这是读取故障,不代表没有记录——` +
+        `生活档案文件 ${relOf(file)} 读不出来(${why})。这是读取故障,不代表没有记录——` +
           '如实告诉成员这部分档案暂时读不到、需要检查文件权限或磁盘,不要当成没记过。',
+        { cause: err },
+      )
+    }
+  }
+
+  /**
+   * 成员数据的落盘(建目录 + 写):流水、档案正文、登记表三处。失败抛 `life_unwritable`。
+   * Node 的原始错误带着服务器绝对路径,而工具层会把报错原样回给模型——与读失败同一口径,
+   * 只给相对路径和 errno。派生文件(state.json、views/、reviews/)写失败到不了模型,不经过这里。
+   */
+  const commit = async (file: string, write: () => Promise<void>): Promise<void> => {
+    try {
+      await mkdir(dirname(file), { recursive: true })
+      await write()
+    } catch (err) {
+      const why = errnoOf(err)
+      opts.logger?.warn('[life] file unwritable', { file, code: why, err: String(err) })
+      throw new ButlerError(
+        'life_unwritable',
+        `生活档案文件 ${relOf(file)} 写不进去(${why})。这是写入故障,这次没有写成——` +
+          '如实告诉成员没存上、需要检查文件权限或磁盘空间,不要说已经记下或改好。',
         { cause: err },
       )
     }
@@ -489,8 +518,7 @@ export function openLifeArchive(opts: OpenLifeArchiveOptions): LifeArchive {
         const existing = await readJson<LifeRegistry>(file)
         if (existing) return existing
         const reg: LifeRegistry = { ...DEFAULT_LIFE_REGISTRY, createdAt: iso() }
-        await mkdir(dir, { recursive: true })
-        await writeFileAtomic(file, `${JSON.stringify(reg, null, 2)}\n`)
+        await commit(file, () => writeFileAtomic(file, `${JSON.stringify(reg, null, 2)}\n`))
         return reg
       }),
 
@@ -541,8 +569,7 @@ export function openLifeArchive(opts: OpenLifeArchiveOptions): LifeArchive {
             `${ref} 已有 ${size} 字节(上限 ${limits.maxStreamBytes})——需要成员安排归档,先如实告诉成员`,
           )
         }
-        await mkdir(dirname(file), { recursive: true })
-        await appendFile(file, line, 'utf8')
+        await commit(file, () => appendFile(file, line, 'utf8'))
         await recomputeAfterWrite(ref)
         return { record, ...(target ? { target } : {}) }
       }),
@@ -574,8 +601,7 @@ export function openLifeArchive(opts: OpenLifeArchiveOptions): LifeArchive {
         }
         assertDossierLimits(next, limits)
         const file = join(dir, domain, 'dossier.json')
-        await mkdir(dirname(file), { recursive: true })
-        await writeFileAtomic(file, `${JSON.stringify(next, null, 2)}\n`)
+        await commit(file, () => writeFileAtomic(file, `${JSON.stringify(next, null, 2)}\n`))
         await recomputeAfterWrite(`${domain}/dossier.json`)
         return next
       }),
