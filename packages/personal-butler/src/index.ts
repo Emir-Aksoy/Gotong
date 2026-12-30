@@ -311,6 +311,14 @@ export {
   type NetRecallOptions,
 } from './memory-integration-benchmark.js'
 export { MemoryAccessToolset, type MemoryAccessOptions } from './memory-access.js'
+export {
+  enumerateLifeSearchNodes,
+  rankLifeSearchNodes,
+  LIFE_SEARCH_STORE,
+  LIFE_SEARCH_HITS,
+  LIFE_SEARCH_MAX_RECORDS_PER_STREAM,
+  type LifeSearchNode,
+} from './life-search.js'
 
 // LIFE:预置生活档案(健康/心境/财务/事业/决策)。结构属模板、内容属阿同、规程属成员;
 // 数由代码算,判断由模型做。磁盘上有 `life/registry.json` 才启用。

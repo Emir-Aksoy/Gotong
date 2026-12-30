@@ -20,7 +20,8 @@
 - 原始 `turn-start`、服务器时区、原话中的已锚定日期范围会随证据呈现。没有事件日期就不编日期。
 - 默认检索只取当前有效的事实；失效记录在种子截断之前排除，不能抢占有效记录的位置。
 - `recall` 支持 `history: true` 和 `asOf`。后者筛选事实有效区间，不是“事件发生于某日”的过滤器。历史结果明确显示有效区间。
-- `search_memory` 可用 `stores` 限定来源；时间问题查 memory，进度查 task/dossier，资料查 knowledge，操作经验用 `recall` 的 `form: procedure`。
+- `search_memory` 可用 `stores` 限定来源；时间问题查 memory，进度查 task/dossier，资料查 knowledge，目标、项目、承诺、决定和健康记录查 life，操作经验用 `recall` 的 `form: procedure`。
+- `life` 来源是生活档案里非敏感的三本（健康、事业、决策）。它不在联想网里，只在显式搜索时出现，不进自动记忆单；心境和财务不可搜。规则见 [`ATONG-LIFE-DOSSIERS.md`](ATONG-LIFE-DOSSIERS.md) 7.5。
 - 原生 Atong 的 `remember` 要求完整、逐字一致的用户证据。当前轮原话由执行上下文提供；旧证据通过当前用户的索引读取。模型自己的回复、改写，以及自报 `confirmed: true` 都不能充当用户确认。
 - 新任务挂起时保存原时间锚及任务/成员/原话的哈希绑定，审批恢复后重建原始证据作用域，不把批准回复当作新事实。旧恢复状态没有可信原时间时，不重新制造一个“当前用户原话”来源；仍可引用已有可验证来源。旧记录不批量回填、不自动改写。
 

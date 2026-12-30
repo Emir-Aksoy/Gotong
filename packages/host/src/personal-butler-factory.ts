@@ -41,6 +41,7 @@ import {
   createKnowledgeLibraryToolset,
   createLifeToolsets,
   createTaskNotebookToolset,
+  enumerateLifeSearchNodes,
   LIFE_READ_BYTES,
   LIFE_READ_PAGE_BYTES,
   openKnowledgeLibrary,
@@ -820,7 +821,13 @@ export function buildButlerFactory(deps: ButlerFactoryDeps): ButlerFactory {
           userId, recallIndex, knowledge: knowledgeLibrary, notebook: taskNotebook,
           dossiers: longRunStore, logger: log,
         })
-        const memoryAccess = new MemoryAccessToolset({ net: memoryNet, budget: memoryReadBudget })
+        // 生活档案只接进显式搜索,不接进 memoryNet:下面的自动记忆单探针用的是同一张网,
+        // 档案条目进网就会每轮自动浮出来。敏感档案在列举时整本跳过。
+        const memoryAccess = new MemoryAccessToolset({
+          net: memoryNet,
+          life: () => enumerateLifeSearchNodes(lifeArchive),
+          budget: memoryReadBudget,
+        })
         // AFR-M3 — 工具面两层化。benignFlat 保持今天的平铺全集(B1 能力清单的
         // 来源:两层化只改「schema 怎么呈现」,不改「能干什么」);上脸的 benign
         // 按 butler-tool-tiers.ts 名单把低频长尾折进 TwoTierToolset,经

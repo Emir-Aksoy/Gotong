@@ -134,8 +134,11 @@ export interface MemoryNode extends AssocNode {
   readonly sourceIds?: readonly string[]
 }
 
-/** Content identity, not an authorization token; ownership comes from the scoped provider. */
-export function memoryNodeRevision(node: MemoryNode): string {
+/**
+ * Content identity, not an authorization token; ownership comes from the scoped provider.
+ * 收 `AssocNode` 而不是 `MemoryNode`:搜索面上还有不进网的节点(生活档案),版本核对要同一把尺。
+ */
+export function memoryNodeRevision(node: AssocNode): string {
   return createHash('sha256').update(JSON.stringify(node)).digest('hex')
 }
 
