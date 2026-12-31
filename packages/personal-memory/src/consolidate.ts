@@ -41,7 +41,7 @@
 import type { MemoryEntry, MemoryHandle, NewMemoryEntry } from '@gotong/services-sdk'
 
 import { PersonalMemoryError } from './errors.js'
-import { assertEvidenceSaved, hasEvidenceBoundary, prepareEvidenceCompaction } from './evidence.js'
+import { assertEvidenceSaved, hasEvidenceBoundary, isUnquotable, prepareEvidenceCompaction } from './evidence.js'
 import type { MemoryReviewer, ReviewContext, ReviewOutcome } from './review.js'
 
 // Trigger defaults — mirror personal-growth's COMPACT_TRIGGER_*.
@@ -235,9 +235,14 @@ export function consolidateReviewer(
 // internals
 // ---------------------------------------------------------------------------
 
-async function pullEpisodic(opts: ConsolidateOptions): Promise<MemoryEntry[]> {
-  const all = await opts.memory.recall({ kinds: ['episodic'], k: RECALL_WINDOW })
-  return opts.filter ? all.filter((e) => opts.filter!(e)) : all
+/** Newest-first episodic entries a pass can actually fold, at most one window of them. */
+export async function pullEpisodic(opts: Pick<ConsolidateOptions, 'memory' | 'filter'>): Promise<MemoryEntry[]> {
+  let all = await opts.memory.recall({ kinds: ['episodic'], k: RECALL_WINDOW })
+  // Unfoldable turns filled the page, so the member's own may lie behind it. Only then pay for a full scan.
+  if (all.length >= RECALL_WINDOW && opts.memory.scan && all.some(isUnquotable)) {
+    all = (await opts.memory.scan()).filter((e) => e.kind === 'episodic').sort((a, b) => b.ts - a.ts)
+  }
+  return all.filter((e) => !isUnquotable(e) && (opts.filter ? opts.filter(e) : true)).slice(0, RECALL_WINDOW)
 }
 
 async function pullProfiles(opts: ConsolidateOptions): Promise<MemoryEntry[]> {

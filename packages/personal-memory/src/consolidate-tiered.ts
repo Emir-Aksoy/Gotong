@@ -37,6 +37,7 @@ import {
   DEFAULT_PROFILE_HARD_CAP,
   META_PROFILE,
   distillWithinCap,
+  pullEpisodic,
   shouldConsolidate,
   type MemorySummarizer,
 } from './consolidate.js'
@@ -137,7 +138,7 @@ export async function consolidateTiered(
   const keepRecent = clampPositive(opts.keepRecent, DEFAULT_CONSOLIDATE_KEEP_RECENT)
   const now = (opts.now ?? ((): number => Date.now()))()
 
-  const episodic = (await pullEpisodic(opts.memory, opts.filter)).sort((a, b) => a.ts - b.ts)
+  const episodic = (await pullEpisodic(opts)).sort((a, b) => a.ts - b.ts)
   if (episodic.length <= keepRecent) return null
   const toFold = episodic.slice(0, episodic.length - keepRecent)
   if (toFold.some(hasEvidenceBoundary)) {
@@ -577,14 +578,6 @@ function buildPromotePrompt(
   }
   parts.push('Output the curated cluster profile (see the rules in the system prompt).')
   return parts.join('\n')
-}
-
-async function pullEpisodic(
-  memory: MemoryHandle,
-  filter?: (e: MemoryEntry) => boolean,
-): Promise<MemoryEntry[]> {
-  const all = await memory.recall({ kinds: ['episodic'], k: RECALL_WINDOW })
-  return filter ? all.filter(filter) : all
 }
 
 /** Pull semantic entries matching a level predicate (digest / profile), scoped. */

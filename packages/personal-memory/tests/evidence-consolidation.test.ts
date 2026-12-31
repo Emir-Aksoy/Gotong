@@ -68,6 +68,31 @@ describe('source-preserving consolidation', () => {
     expect(mem.entries.map(e => e.id)).toContain('relay')
   })
 
+  describe('a pile of turns nobody said', () => {
+    const relay = (id: string, at: number) => ({
+      id, ts: at, ...buildTurnCapture({ userText: `relayed brief ${id}`, replyText: 'ok', temporal: { ...time, observedAt: at }, meta: { userId: 'alice' } })!,
+    })
+    const relays = (n: number, from: number) => Array.from({ length: n }, (_, i) => relay(`r${i}`, time.observedAt + from + i))
+    const said = Array.from({ length: 12 }, (_, i) => source(`s${i}`, time.observedAt + i, `I said thing ${i}`))
+    const run = (mode: string, memory: ReturnType<typeof makeFakeMemory>, extra: { force?: boolean } = {}) =>
+      mode === 'flat' ? consolidate({ memory, summarize, ...extra }) : consolidateTiered({ memory, summarize, ...extra })
+
+    it.each(['flat', 'tiered'])('%s: does not hide the member behind a full window', async mode => {
+      const mem = makeFakeMemory([...said, ...relays(250, 100)])
+      await run(mode, mem, { force: true })
+      const kept = mem.entries.filter(e => e.kind === 'semantic').flatMap(e => evidenceSources(e).map(s => s.sourceId))
+      // 12 said, the latest 8 stay verbatim.
+      expect(kept.sort()).toEqual(['s0', 's1', 's2', 's3'])
+      expect(mem.entries.filter(e => e.id.startsWith('r'))).toHaveLength(250)
+    })
+
+    it.each(['flat', 'tiered'])('%s: does not trip the backlog trigger', async mode => {
+      const mem = makeFakeMemory([...said, ...relays(60, 100)])
+      expect(await run(mode, mem)).toBeNull()
+      expect(mem.entries.filter(e => e.kind === 'semantic')).toEqual([])
+    })
+  })
+
   it('does not delete sources when saving fails or a backend returns a corrupt replacement', async () => {
     for (const corrupt of [false, true]) {
       const mem = makeFakeMemory([source('s', time.observedAt), source('recent', time.observedAt + 1)])

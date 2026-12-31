@@ -41,6 +41,17 @@ export function hasEvidenceBoundary(e: Pick<MemoryEntry, 'meta'>): boolean {
   return ['temporal', 'userSpan', 'evidence', 'calendar'].some(key => Object.hasOwn(e.meta ?? {}, key))
 }
 
+/**
+ * An entry on the evidence path that holds no usable quote: a turn another agent
+ * or a program wrote, a prompt cut off by the capture limit, broken metadata.
+ * No consolidation pass can ever fold it, so it must not take up a place in the
+ * window or count toward a trigger — a pile of these would otherwise hide the
+ * member's own turns behind them for good. It stays until the budget evicts it.
+ */
+export function isUnquotable(e: MemoryEntry): boolean {
+  return hasEvidenceBoundary(e) && evidenceSources(e).length === 0
+}
+
 /** Spans are produced at capture/packing time, never inferred from textual role labels. */
 export function evidenceSources(e: MemoryEntry): UserEvidence[] {
   const scope = scopeOf(e.meta)

@@ -183,6 +183,15 @@ describe('atomicFactsReviewer evidence selection', () => {
     expect(summarize).toHaveBeenCalledOnce()
   })
 
+  it('does not count turns without a quote toward the trigger', async () => {
+    const relayed = Array.from({ length: 6 }, (_, i) =>
+      entry(`r${i}`, 'episodic', `Prompt: brief ${i}`, T + 100 + i, { temporal: observeTurnTime(T + 100 + i, 'Asia/Shanghai') }))
+    const summarize = vi.fn(select())
+    const episodic = [...relayed, ...episodicTurns().slice(0, 3)]
+    expect(await atomicFactsReviewer({ summarize })({ memory: makeFakeMemory(episodic), episodic, now: T })).toEqual({})
+    expect(summarize).not.toHaveBeenCalled()
+  })
+
   it('caps unique writes at maxFacts, not raw repeated IDs', async () => {
     const episodic = episodicTurns()
     const memory = makeFakeMemory(episodic)

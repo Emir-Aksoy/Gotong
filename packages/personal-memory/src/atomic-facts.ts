@@ -10,7 +10,7 @@ import { scanMemory } from './scan.js'
 
 import type { MemorySummarizer } from './consolidate.js'
 import { PersonalMemoryError } from './errors.js'
-import { evidenceSources, packEvidence, type UserEvidence } from './evidence.js'
+import { evidenceSources, isUnquotable, packEvidence, type UserEvidence } from './evidence.js'
 import type { MemoryReviewer, ReviewContext, ReviewOutcome } from './review.js'
 
 /** Meta marker for a semantic entry selected by atomic extraction. */
@@ -62,7 +62,8 @@ export function atomicFactsReviewer(opts: AtomicFactsReviewerOptions): MemoryRev
   const maxFacts = boundedCount(opts.maxFacts, DEFAULT_MAX_FACTS_PER_PASS)
 
   return async (ctx: ReviewContext): Promise<ReviewOutcome> => {
-    if (ctx.episodic.length < trigger || maxFacts === 0) return {}
+    // Turns with no quote to pick from must not trigger a model call on every tick.
+    if (ctx.episodic.filter((e) => !isUnquotable(e)).length < trigger || maxFacts === 0) return {}
 
     const supplied = new Map<string, UserEvidence>()
     // Episodic is newest-first; preserve chronological source presentation.
