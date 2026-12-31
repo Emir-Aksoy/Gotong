@@ -188,15 +188,20 @@ function domainNodes(
  * 东西,缓存一份旧的会让 `read_memory` 的版本核对放过已经改掉的内容。
  *
  * 没有登记表(成员没启用生活档案)⇒ 空数组,搜索结果与接入前完全一样。
+ *
+ * `only` 给了就只读这几本:不在里面的档案连文件都不打开。记忆出口用它——一本没放行的档案
+ * 读不出来,不该拖垮放行的那本,也不该让对方从报错里看出它的存在。
  */
 export async function enumerateLifeSearchNodes(
   archive: Pick<LifeArchive, 'readRegistry' | 'snapshot'>,
+  only?: ReadonlySet<string>,
 ): Promise<LifeSearchNode[]> {
   const registry = await archive.readRegistry()
   if (!registry) return []
   const out: LifeSearchNode[] = []
   for (const domain of LIFE_DOMAIN_TEMPLATES) {
     if (domain.sensitive || !registry.domains.includes(domain.id)) continue
+    if (only && !only.has(domain.id)) continue
     out.push(...domainNodes(domain, await archive.snapshot(domain.id)))
   }
   return out

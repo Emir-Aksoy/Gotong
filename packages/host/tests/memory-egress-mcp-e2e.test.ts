@@ -247,6 +247,15 @@ describe('记忆出口 MCP 端点(端到端)', () => {
       // 没接审批时,request_access 与不存在的工具一样。
       const ask = await client.callTool({ name: 'request_access', arguments: { source: 'knowledge' } })
       expect(parse(ask)).toMatchObject({ error: 'invalid' })
+      // 四次调用各留一行;认不出的工具记成 unknown,对方传来的工具名不进记录。
+      const rows = (await service.readLog(mia)).reverse()
+      expect(rows.map((r) => [r.tool, r.outcome])).toEqual([
+        ['search_memory', 'invalid'],
+        ['read_memory', 'not_found'],
+        ['unknown', 'invalid'],
+        ['unknown', 'invalid'],
+      ])
+      expect(JSON.stringify(rows)).not.toContain('export_everything')
     })
 
     it('钥匙只读得到它主人的记忆;请求里的任何参数都换不了人', async () => {
@@ -288,6 +297,20 @@ describe('记忆出口 MCP 端点(端到端)', () => {
       const auth = { authorization: `Bearer ${identity.issueEgressKey({ userId: mia, label: 'Claude' }).key}` }
       expect((await post(auth, '{ not json')).status).toBe(400)
       expect((await post(auth, { ...INIT, padding: 'x'.repeat(70_000) })).status).toBe(413)
+    })
+
+    it('一个请求一次调用:批量(JSON 数组)被拒,里面的调用一个都没执行', async () => {
+      await enable(mia, { memory: 'allow' })
+      const auth = { authorization: `Bearer ${identity.issueEgressKey({ userId: mia, label: 'Claude' }).key}` }
+      const search = (id: number): unknown => ({ jsonrpc: '2.0', id, method: 'tools/call', params: { name: 'search_memory', arguments: { query: '租金' } } })
+      // 阳性对照:单独发是通的。
+      const single = await post(auth, search(1))
+      expect(single.status).toBe(200)
+      expect(await single.text()).toContain('八千')
+      const batch = await post(auth, [search(2), search(3)])
+      expect(batch.status).toBe(400)
+      expect(await batch.text()).not.toContain('八千')
+      expect(await service.readLog(mia)).toHaveLength(1)
     })
   })
 

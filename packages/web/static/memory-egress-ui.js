@@ -21,6 +21,8 @@
       title: '外部读取',
       intro:
         '让你自己在用的其他 AI 助手(比如 Claude)只读地查阿同记下的东西。默认关闭。对方每次只拿得到几段摘录,拿不到整本;每一次读取都记在下面。心境和财务档案永远不对外提供。',
+      memoryNote:
+        '「记忆」给的是阿同整理后留下的长期记忆,里面很多就是你说过的原话;不给的是逐轮对话记录和阿同的回复。你聊过的事——包括财务、心境——如果被记成了长期记忆,也在这一项里。介意的话把「记忆」设成「先问我」或「拒绝」。',
       enable: '允许外部读取',
       rulesTitle: '每个来源怎么给',
       colSource: '来源',
@@ -40,6 +42,7 @@
       issuedTitle: '这把钥匙只显示这一次,请现在复制:',
       copy: '复制',
       copied: '已复制',
+      copyManual: '已选中,请按 Ctrl/⌘+C 复制',
       noKeys: '还没有钥匙。',
       created: '创建',
       expires: '到期',
@@ -65,13 +68,14 @@
       you: '你',
       loadFailed: (s) => `读取失败(${s})`,
       failed: (e) => `没有成功:${e}`,
-      tools: { search_memory: '搜索', read_memory: '读取', request_access: '申请', policy: '改规则', key: '钥匙' },
+      tools: { search_memory: '搜索', read_memory: '读取', request_access: '申请', unknown: '不认识的工具', policy: '改规则', key: '钥匙' },
       outcomes: {
         ok: '已给出',
         not_found: '没找到',
         rate_limited: '被限流',
         budget_exhausted: '当天额度用完',
         unavailable: '暂时读不到',
+        invalid: '参数不对',
         ask_sent: '已发给你',
         ask_pending: '等你答复',
         ask_granted: '已在放行中',
@@ -95,6 +99,8 @@
       title: 'External access',
       intro:
         'Let other AI assistants you use yourself (Claude, for example) read what Atong has noted, read-only. Off by default. They get a few excerpts per call, never a whole document, and every read is listed below. The mood and finance dossiers are never shared.',
+      memoryNote:
+        '"Memory" gives the long-term notes Atong has kept, and many of them are your own words, verbatim. Turn-by-turn transcripts and Atong\'s replies are not given. Things you talked about — money and mood included — are in here too if they were kept. If that matters, set Memory to "Ask me" or "Deny".',
       enable: 'Allow external access',
       rulesTitle: 'What each source gives',
       colSource: 'Source',
@@ -114,6 +120,7 @@
       issuedTitle: 'This key is shown once. Copy it now:',
       copy: 'Copy',
       copied: 'Copied',
+      copyManual: 'Selected — press Ctrl/⌘+C to copy',
       noKeys: 'No keys yet.',
       created: 'Created',
       expires: 'Expires',
@@ -139,13 +146,14 @@
       you: 'You',
       loadFailed: (s) => `Could not load (${s})`,
       failed: (e) => `Did not work: ${e}`,
-      tools: { search_memory: 'Search', read_memory: 'Read', request_access: 'Ask', policy: 'Rules', key: 'Key' },
+      tools: { search_memory: 'Search', read_memory: 'Read', request_access: 'Ask', unknown: 'Unknown tool', policy: 'Rules', key: 'Key' },
       outcomes: {
         ok: 'returned',
         not_found: 'not found',
         rate_limited: 'rate limited',
         budget_exhausted: 'daily budget used up',
         unavailable: 'unavailable',
+        invalid: 'bad request',
         ask_sent: 'sent to you',
         ask_pending: 'waiting for you',
         ask_granted: 'already open',
@@ -211,13 +219,16 @@
     for (const s of overview.sources) draft.sources[s.id] = s.verdict
   }
 
-  async function load() {
+  // keepDraft:钥匙操作之后重读总览,但成员在规则表上还没保存的改动要留着。
+  async function load(keepDraft) {
     const el = host()
     if (!el) return
     try {
       const j = await call('GET', '')
       if (!j || !j.available) { el.hidden = true; return }
+      const mine = keepDraft ? draft : null
       adopt(j)
+      if (mine) draft = mine
       rows = (await call('GET', '/log?limit=50')).rows || []
       el.hidden = false
       render()
@@ -240,7 +251,8 @@
   async function issueKey(label, days) {
     try {
       fresh = await call('POST', '/keys', { label, days })
-      await load()
+      note = { text: '', kind: '' }
+      await load(true)
     } catch (err) { say(T().failed(err.message), 'error') }
   }
 
@@ -249,7 +261,8 @@
     try {
       await call('DELETE', '/keys/' + encodeURIComponent(key.id))
       if (fresh && fresh.id === key.id) fresh = null
-      await load()
+      note = { text: '', kind: '' }
+      await load(true)
     } catch (err) { say(T().failed(err.message), 'error') }
   }
 
@@ -319,7 +332,15 @@
               click: (ev) => {
                 const btn = ev.currentTarget
                 const done = () => { btn.textContent = t.copied }
-                if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(fresh.key).then(done, () => {})
+                // 非 HTTPS 的内网地址上没有剪贴板接口:选中那串字,请成员自己按复制。
+                const manual = () => {
+                  const code = document.getElementById('egress-fresh-key')
+                  const sel = window.getSelection()
+                  if (code && sel) sel.selectAllChildren(code)
+                  btn.textContent = t.copyManual
+                }
+                if (navigator.clipboard && navigator.clipboard.writeText) navigator.clipboard.writeText(fresh.key).then(done, manual)
+                else manual()
               },
             },
           }),
@@ -390,6 +411,7 @@
       h('label', { class: 'egress-toggle', for: 'egress-enabled' }, [toggle, document.createTextNode(' ' + t.enable)]),
       h('h3', { class: 'me-meta', text: t.rulesTitle }),
       rulesTable(t),
+      h('p', { class: 'me-meta', text: t.memoryNote }),
       h('p', { class: 'me-meta', text: state.askAvailable ? t.askHint(state.limits.windowMinutes, state.limits.asksPerDay) : t.askOff }),
       h('div', { class: 'me-own-agent-actions' }, [
         h('button', { type: 'button', class: 'me-primary-btn', text: t.save, on: { click: () => savePolicy() } }),

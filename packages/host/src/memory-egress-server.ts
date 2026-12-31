@@ -221,6 +221,13 @@ export class MemoryEgressServer {
       return
     }
 
+    // 一个请求一次调用。批量(JSON 数组)会让「一次请求最多给多少」失去意义,而且里面的调用是
+    // 并发执行的;MCP 自 2025-06-18 起也不再有批量。
+    if (Array.isArray(read.body)) {
+      sendJson(res, 400, { error: 'batch_not_supported', message: 'send one JSON-RPC message per request' })
+      return
+    }
+
     const server = this.buildServer(caller)
     const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined, enableJsonResponse: true })
     res.on('close', () => {
@@ -258,7 +265,8 @@ export class MemoryEgressServer {
         // 没接审批时与未知工具同样处理。
         // falls through
         default:
-          return toolResult({ ok: false, code: 'invalid', message: `unknown tool: ${String(request.params.name).slice(0, 60)}` })
+          // 认不出的工具也计次、扣额度、记一行;记录里不写对方传来的工具名。
+          return toolResult(await service.invalid(caller, 'unknown', 'unknown tool'))
       }
     })
     return server

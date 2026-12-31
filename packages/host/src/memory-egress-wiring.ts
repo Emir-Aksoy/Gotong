@@ -44,7 +44,8 @@ export interface MemoryEgressSurfaces {
  * 挂起的申请就要恢复到这个 broker 上;它还没登记的话,那次批准就落空了。
  */
 export function buildMemoryEgressSurfaces(deps: MemoryEgressWiringDeps): MemoryEgressSurfaces {
-  if (!deps.identity) return {}
+  const identity = deps.identity
+  if (!identity) return {}
   const logger = deps.logger.child({ comp: 'memory-egress' })
   const service = new MemoryEgressService({ memoryRoot: deps.memoryRoot, userActivity: deps.userActivity, logger })
   let access: MemoryEgressApproval | undefined
@@ -54,11 +55,13 @@ export function buildMemoryEgressSurfaces(deps: MemoryEgressWiringDeps): MemoryE
       inbox: deps.inbox,
       service,
       ...(deps.push ? { push: deps.push } : {}),
+      keyActive: (userId, credentialId) =>
+        identity.listEgressKeys(userId).some((k) => k.credentialId === credentialId && k.expiresAt > Date.now()),
       logger,
     })
     deps.hub.register(access)
   }
-  const server = new MemoryEgressServer({ identity: deps.identity, service, ...(access ? { access } : {}), logger })
-  const panel = new MemoryEgressPanel({ identity: deps.identity, service, askAvailable: access !== undefined, logger })
+  const server = new MemoryEgressServer({ identity, service, ...(access ? { access } : {}), logger })
+  const panel = new MemoryEgressPanel({ identity, service, askAvailable: access !== undefined, logger })
   return { memoryEgress: server, meEgress: panel }
 }

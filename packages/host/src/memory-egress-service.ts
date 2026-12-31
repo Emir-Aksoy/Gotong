@@ -34,6 +34,7 @@ import {
   EGRESS_LIFE_PREFIX,
   EGRESS_NET_SOURCES,
   MemoryAccessToolset,
+  egressMemoryEntryAllowed,
   egressScope,
   enumerateLifeSearchNodes,
   openKnowledgeLibrary,
@@ -41,6 +42,7 @@ import {
   openLongRunDossierStore,
   openTaskNotebook,
   scopeHasLife,
+  scopeLifeDomains,
   scopeLifeNodes,
   scopeMemoryNet,
   type EgressPolicy,
@@ -147,6 +149,8 @@ export class MemoryEgressService {
   private readonly registered = new Set<string>()
   /** 钥匙 → 最近一分钟内的调用时刻。重启清零(每分钟的限流不值得落盘)。 */
   private readonly calls = new Map<string, number[]>()
+  /** 成员 → 这位成员排在最后的那次读取。见 {@link serial}。 */
+  private readonly reads = new Map<string, Promise<unknown>>()
   /** 「钥匙 + 哪种拒绝」→ 上次为它记一行的时刻。 */
   private readonly refusalLoggedAt = new Map<string, number>()
   /** 钥匙 → 当天已用掉的额度。首次用到时从访问记录接回来。 */
@@ -184,6 +188,7 @@ export class MemoryEgressService {
     this.calls.delete(credentialId)
     for (const kind of ['rate_limited', 'budget_exhausted']) this.refusalLoggedAt.delete(`${credentialId}\n${kind}`)
     this.usage.delete(credentialId)
+    // 状态读不出来时清不了,但钥匙本身已经吊销:留下的窗口没有钥匙能用,待批项批了也过不了核对。
     await this.store.updateState(userId, (state) => {
       const had =
         Object.hasOwn(state.windows, credentialId) ||
@@ -195,6 +200,8 @@ export class MemoryEgressService {
       delete state.asks[credentialId]
       state.pending = state.pending.filter((p) => p.key !== credentialId)
       return { write: had, result: undefined }
+    }).catch((err: unknown) => {
+      this.logger.warn('memory egress: could not clear state for a revoked key', { userId, err: String(err) })
     })
   }
 
@@ -216,14 +223,16 @@ export class MemoryEgressService {
 
   async search(caller: EgressCaller, args: Record<string, unknown>): Promise<EgressResult> {
     const query = typeof args.query === 'string' ? args.query.trim() : ''
-    if (!query) return fail('invalid', 'query is required')
-    if ([...query].length > EGRESS_QUERY_MAX_CHARS) return fail('invalid', `query is longer than ${EGRESS_QUERY_MAX_CHARS} characters`)
+    if (!query) return this.invalid(caller, 'search_memory', 'query is required')
+    if ([...query].length > EGRESS_QUERY_MAX_CHARS) {
+      return this.invalid(caller, 'search_memory', `query is longer than ${EGRESS_QUERY_MAX_CHARS} characters`)
+    }
     let stores: string[] | undefined
     if (args.stores !== undefined) {
       if (
         !Array.isArray(args.stores) ||
         args.stores.some((s) => typeof s !== 'string' || !(EGRESS_STORES as readonly string[]).includes(s))
-      ) return fail('invalid', `stores must be a list drawn from: ${EGRESS_STORES.join(', ')}`)
+      ) return this.invalid(caller, 'search_memory', `stores must be a list drawn from: ${EGRESS_STORES.join(', ')}`)
       stores = [...new Set(args.stores as string[])]
     }
     return this.guarded(caller, 'search_memory', { query }, async (scope) => {
@@ -244,10 +253,10 @@ export class MemoryEgressService {
   async read(caller: EgressCaller, args: Record<string, unknown>): Promise<EgressResult> {
     const { id, revision, offset } = args
     if (typeof id !== 'string' || !id || id.length > 400 || typeof revision !== 'string' || !/^[a-f0-9]{64}$/.test(revision)) {
-      return fail('invalid', 'id and revision from search_memory are required')
+      return this.invalid(caller, 'read_memory', 'id and revision from search_memory are required')
     }
     if (offset !== undefined && (typeof offset !== 'number' || !Number.isSafeInteger(offset) || offset < 0)) {
-      return fail('invalid', 'offset must be a non-negative integer')
+      return this.invalid(caller, 'read_memory', 'offset must be a non-negative integer')
     }
     return this.guarded(caller, 'read_memory', {}, async (scope) => {
       // 放不放行由过滤后的工具集决定;这里按 id 猜出的来源只用于记录,而且只在它确实
@@ -269,6 +278,25 @@ export class MemoryEgressService {
         bytes: Buffer.byteLength(text),
       }
     })
+  }
+
+  /**
+   * 参数不对、或工具不认识的调用:照样过两道限量、扣一次额度、记一行,只是不读任何记忆。
+   * 不这样的话,这类调用既不计次也不留痕,成了绕过限流的旁门。记录里不写对方传来的字。
+   */
+  async invalid(caller: EgressCaller, tool: 'search_memory' | 'read_memory' | 'unknown', message: string): Promise<EgressResult> {
+    const refused = await this.admit(caller, tool)
+    if (refused) return refused
+    await this.store.appendLog(caller.userId, {
+      key: caller.credentialId,
+      label: caller.label,
+      tool,
+      sources: [],
+      bytes: 0,
+      cost: this.spend(caller.credentialId, 0),
+      outcome: 'invalid',
+    })
+    return fail('invalid', message)
   }
 
   // --- 内部 ------------------------------------------------------------------
@@ -330,6 +358,7 @@ export class MemoryEgressService {
   ): Promise<string | null> {
     const stack = this.stack(userId)
     const scoped = this.netFor(userId, stack, scope.searchable)
+    const lifeDomains = scopeLifeDomains(scope.searchable)
     const access = new MemoryAccessToolset({
       net: async (fresh) => {
         const net = await scoped(fresh)
@@ -337,18 +366,43 @@ export class MemoryEgressService {
         return net ? scopeMemoryNet(net, scope.searchable) : null
       },
       ...(scopeHasLife(scope.searchable)
-        ? { life: async () => scopeLifeNodes(await enumerateLifeSearchNodes(stack.life), scope.searchable) }
+        ? {
+            // 只读放行的那几本:没放行的档案连文件都不打开。后面那次过滤是第二道闸。
+            life: async () =>
+              scopeLifeNodes(await enumerateLifeSearchNodes(stack.life, lifeDomains), scope.searchable),
+          }
         : {}),
       // 预算按请求算:每次调用一个新的作用域,单页 2000 字节、合计 6000 字节。跨请求的总量靠
       // 每分钟次数和每日字节两道限量管。
       budget: new MemoryReadBudget(),
       now: this.now,
     })
-    const result = await access.runForTask({ id: randomUUID(), from: 'memory-egress' }, () => access.callTool(tool, args))
+    const result = await this.serial(userId, () =>
+      access.runForTask({ id: randomUUID(), from: 'memory-egress' }, () => access.callTool(tool, args)),
+    )
     const first = result.content[0] as { type?: unknown; text?: unknown } | undefined
     const text = first?.type === 'text' && typeof first.text === 'string' ? first.text : ''
     // 工具集把一切失败都收成 isError 文本(屏障、版本不符、读不到)。对外不区分:都是「拿不到」。
     return result.isError || !text ? null : text
+  }
+
+  /**
+   * 同一位成员的读取一个一个来。
+   *
+   * `read_memory` 每次都要一张新建的网(核对版本),而建网的一方用代数防止旧的网盖掉新的:两次
+   * 读取同时进行时,先开始的那次发现代数变了就放弃,对外成了「条目已变更或删除」——一个错误的
+   * 事实,还白扣一次额度。外部助手搜完并行读几条命中是很自然的用法。排队之后每次读取各自
+   * 建网、各自核对,互不打断;每分钟最多三十次调用,排队的代价可以忽略。
+   */
+  private serial<T>(userId: string, work: () => Promise<T>): Promise<T> {
+    const prev = this.reads.get(userId) ?? Promise.resolve()
+    const next = prev.then(work, work)
+    const tail = next.catch(() => undefined)
+    this.reads.set(userId, tail)
+    void tail.then(() => {
+      if (this.reads.get(userId) === tail) this.reads.delete(userId)
+    })
+    return next
   }
 
   private stack(userId: string): Stack {
@@ -386,10 +440,12 @@ export class MemoryEgressService {
     const has = (s: string): boolean => (stores as readonly string[]).includes(s)
     provider = buildButlerMemoryNetProvider({
       userId,
-      // 记忆不放行时交一个空的条目来源:屏障照查(成员被隔离时仍然拒绝),但不读记忆文件。
-      recallIndex: has('memory')
-        ? stack.index
-        : { allEntries: async () => [], assertUsable: () => stack.index.assertUsable() },
+      // 记忆放行时只交整理后留下的长期记忆,逐轮对话在建网之前就滤掉(见 `egressMemoryEntryAllowed`)。
+      // 不放行时交一个空的条目来源:屏障照查(成员被隔离时仍然拒绝),但不读记忆文件。
+      recallIndex: {
+        allEntries: async () => (has('memory') ? (await stack.index.allEntries()).filter(egressMemoryEntryAllowed) : []),
+        assertUsable: () => stack.index.assertUsable(),
+      },
       ...(has('knowledge') ? { knowledge: stack.knowledge } : {}),
       ...(has('task') ? { notebook: stack.notebook } : {}),
       ...(has('dossier') ? { dossiers: stack.dossiers } : {}),

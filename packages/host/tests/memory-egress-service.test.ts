@@ -20,6 +20,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { Logger } from '@gotong/core'
 import {
   MemoryAccessToolset,
+  egressMemoryEntryAllowed,
   enumerateLifeSearchNodes,
   openKnowledgeLibrary,
   openLifeArchive,
@@ -40,7 +41,7 @@ import {
   type EgressCaller,
   type EgressResult,
 } from '../src/memory-egress-service.js'
-import { EGRESS_LOG_ROTATE_BYTES, EgressStore, type EgressLogRow } from '../src/memory-egress-store.js'
+import { EGRESS_LOG_ID_CHARS, EGRESS_LOG_ROTATE_BYTES, EgressStore, type EgressLogRow } from '../src/memory-egress-store.js'
 import { buildButlerMemoryNetProvider } from '../src/personal-butler-memory-net.js'
 import { openButlerMemory } from '../src/personal-butler-memory.js'
 
@@ -55,6 +56,8 @@ const silentLogger: Logger = {
 }
 
 const user = { kind: 'user' } as const
+/** 一轮对话的原文:成员问了财务,阿同照着财务档案答了。 */
+const TURN_TEXT = '用户:我这个月信用卡欠款多少\n阿同:财务档案里记的是信用卡欠款三万,下月五号还'
 const START = Date.parse('2026-12-30T04:00:00.000Z')
 
 type Hit = { id: string; revision: string; store: string; excerpt: string; dossier?: string }
@@ -101,11 +104,15 @@ describe('MemoryEgressService', () => {
     return existsSync(file) ? readFileSync(file, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l) as EgressLogRow) : []
   }
 
-  /** 给一位成员种下四类内容:两条记忆、两篇知识库、一条任务、健康 / 事业 / 心境三本档案。 */
+  /**
+   * 给一位成员种下四类内容:两条长期记忆加一轮对话原文、两篇知识库、一条任务、健康 / 事业 / 心境
+   * 三本档案。对话原文那条与生产上每轮结束时自动捕获的形状相同(`episodic` + `meta.turn`)。
+   */
   async function seed(userId: string, opts: { knowledge?: boolean } = {}): Promise<void> {
     const memory = openButlerMemory({ rootDir: memoryRoot, userId, logger: silentLogger })
     await memory.remember({ kind: 'semantic', text: '咖啡机出水慢,上次是滤网堵了' })
     await memory.remember({ kind: 'semantic', text: '店里的租金每月八千' })
+    await memory.remember({ kind: 'episodic', text: TURN_TEXT, meta: { turn: true } })
     if (opts.knowledge !== false) {
       const kb = openKnowledgeLibrary({ dir: join(userDir(userId), 'knowledge'), logger: silentLogger })
       await kb.write('coffee.md', `# 咖啡机保养\n\n咖啡机出水慢多半是水垢。${'先检查滤网和水垢,再看水泵压力。'.repeat(220)}`)
@@ -118,6 +125,22 @@ describe('MemoryEgressService', () => {
     await life.appendRecord({ stream: 'health.condition', fields: { kind: '伤病', detail: '右膝疼,搬咖啡机扭到的' }, source: user })
     await life.appendRecord({ stream: 'career.project', fields: { name: '咖啡店二号店选址', status: '进行' }, source: user })
     await life.appendRecord({ stream: 'mind.mood', fields: { mood: 2, note: '咖啡店的事让人焦虑' }, source: user })
+  }
+
+  /** 阿同自己搜一次(管家工厂里 memoryNet + memoryAccess 的接法),只接记忆这一个店。 */
+  async function butlerSearch(query: string, entryFilter?: (e: { kind?: unknown; meta?: unknown }) => boolean): Promise<Hit[]> {
+    const index = openButlerRecallIndex({ rootDir: memoryRoot, userId: 'alice', logger: silentLogger, fusion: {} })
+    const butler = new MemoryAccessToolset({
+      net: buildButlerMemoryNetProvider({
+        userId: 'alice',
+        recallIndex: entryFilter
+          ? { allEntries: async () => (await index.allEntries()).filter(entryFilter), assertUsable: () => index.assertUsable() }
+          : index,
+        logger: silentLogger,
+      }),
+    })
+    const r = await butler.callTool('search_memory', { query })
+    return (JSON.parse((r.content[0] as { text: string }).text) as { hits: Hit[] }).hits
   }
 
   beforeEach(() => {
@@ -239,6 +262,71 @@ describe('MemoryEgressService', () => {
       expect(new Set(stores)).toEqual(new Set(['memory']))
     })
 
+    it('放行记忆只给整理后留下的长期记忆:逐轮对话记录搜不到、读不到', async () => {
+      await seed('alice')
+      await allow('alice', { memory: 'allow' })
+      // 阳性对照:这轮对话原文确实在记忆里,阿同自己搜得到。
+      const turn = (await butlerSearch('信用卡 欠款')).find((h) => h.excerpt.includes('信用卡'))!
+      expect(turn).toBeDefined()
+      const res = ok(await svc.search(alice, { query: '信用卡 欠款' })) as unknown as SearchPayload
+      expect(JSON.stringify(res)).not.toContain('信用卡')
+      // 拿它真实的 id 和版本去读,回话与条目不存在时相同。
+      const gone = await svc.read(alice, { id: 'memory:does-not-exist', revision: 'a'.repeat(64) })
+      expect(await svc.read(alice, { id: turn.id, revision: turn.revision })).toEqual(gone)
+      // 长期记忆照常给。
+      expect(hits(await svc.search(alice, { query: '租金' })).map((h) => h.store)).toContain('memory')
+    })
+
+    it('逐轮对话记录不影响别的命中:与记忆里根本没有它们时逐条相同', async () => {
+      await seed('alice')
+      await allow('alice', { memory: 'allow' })
+      const memory = openButlerMemory({ rootDir: memoryRoot, userId: 'alice', logger: silentLogger })
+      for (const detail of ['换过一次水泵', '除垢后好了两周', '师傅说要换密封圈']) {
+        await memory.remember({ kind: 'semantic', text: `咖啡机出水慢:${detail}` })
+      }
+      const queries = ['咖啡机出水慢', '租金', '滤网 水垢']
+      const before: string[][] = []
+      for (const query of queries) before.push(hits(await svc.search(alice, { query })).map((h) => h.id))
+      expect(before.flat().length).toBeGreaterThan(3)
+      // 再来八轮够相关的对话:如果它们进了网,会占掉种子和连边的名额。
+      for (let i = 0; i < 8; i++) {
+        await memory.remember({ kind: 'episodic', text: `用户:咖啡机出水慢怎么办 ${i}\n阿同:先查滤网和水垢`, meta: { turn: true } })
+      }
+      clock = START + 61_000
+      // 夹具自检:这些对话在阿同自己的搜索里确实会改变结果。
+      const own = (await butlerSearch('咖啡机出水慢')).map((h) => h.id)
+      expect(own).not.toEqual(before[0])
+      const after: string[][] = []
+      for (const query of queries) after.push(hits(await svc.search(alice, { query })).map((h) => h.id))
+      expect(after).toEqual(before)
+    })
+
+    it.skipIf(process.getuid?.() === 0)('没放行的生活档案连读都不读:它读不出来也不影响放行的那本', async () => {
+      await seed('alice')
+      chmodSync(join(userDir('alice'), 'life', 'career', 'project.jsonl'), 0o000)
+      // 阳性对照:事业档案放行时,这个故障确实让档案这一路报错。
+      await allow('alice', { 'life:health': 'allow', 'life:career': 'allow' })
+      expect(ok(await svc.search(alice, { query: '右膝疼' }))).toMatchObject({ hits: [], unavailable: ['life'] })
+      // 只放行健康:事业档案的文件根本不打开,健康照常搜得到,对方也看不出异常。
+      await allow('alice', { 'life:health': 'allow' })
+      const res = ok(await svc.search(alice, { query: '右膝疼' })) as unknown as SearchPayload
+      expect(res.hits.map((h) => h.dossier)).toEqual(['health'])
+      expect(res).not.toHaveProperty('unavailable')
+    })
+
+    it('并行读几条命中、同时再搜一次:每一个都成功,不会互相打断', async () => {
+      await seed('alice')
+      await allow('alice', { memory: 'allow', knowledge: 'allow', task: 'allow' })
+      const found = hits(await svc.search(alice, { query: '咖啡机出水慢 租金' }))
+      expect(found.length).toBeGreaterThanOrEqual(3)
+      const results = await Promise.all([
+        ...found.map((h) => svc.read(alice, { id: h.id, revision: h.revision })),
+        svc.search(alice, { query: '租金' }),
+        ...found.map((h) => svc.read(alice, { id: h.id, revision: h.revision })),
+      ])
+      expect(results.map((r) => (r.ok ? 'ok' : r.code))).toEqual(results.map(() => 'ok'))
+    })
+
     it('记忆不放行时不读记忆文件,别的来源照常', async () => {
       await seed('alice')
       await allow('alice', { knowledge: 'allow' })
@@ -301,7 +389,7 @@ describe('MemoryEgressService', () => {
     })
   })
 
-  it('全部放行时,命中与阿同自己的 search_memory 一致', async () => {
+  it('全部放行时,命中与阿同自己在同一批内容(不含逐轮对话记录)上的 search_memory 一致', async () => {
     await seed('alice')
     await allow('alice', Object.fromEntries(['memory', 'knowledge', 'task', 'dossier', 'life:health', 'life:career', 'life:decisions'].map((s) => [s, 'allow'])))
     const queries = ['咖啡机出水慢', '租金', '右膝疼', '二号店选址', '滤网']
@@ -310,10 +398,15 @@ describe('MemoryEgressService', () => {
 
     // 管家工厂里的那一套接法(personal-butler-factory.ts 的 memoryNet + memoryAccess)。
     const dir = userDir('alice')
+    const index = openButlerRecallIndex({ rootDir: memoryRoot, userId: 'alice', logger: silentLogger, fusion: {} })
     const butler = new MemoryAccessToolset({
       net: buildButlerMemoryNetProvider({
         userId: 'alice',
-        recallIndex: openButlerRecallIndex({ rootDir: memoryRoot, userId: 'alice', logger: silentLogger, fusion: {} }),
+        // 出口不给逐轮对话,对照组也拿掉它;「确实被拿掉了」由上面单独的用例守。
+        recallIndex: {
+          allEntries: async () => (await index.allEntries()).filter(egressMemoryEntryAllowed),
+          assertUsable: () => index.assertUsable(),
+        },
         knowledge: openKnowledgeLibrary({ dir: join(dir, 'knowledge'), logger: silentLogger }),
         notebook: openTaskNotebook({ file: join(dir, 'tasks.json'), logger: silentLogger }),
         dossiers: openLongRunDossierStore({ dir: join(butlerLongRunRoot(memoryRoot), 'user', 'alice'), now, logger: silentLogger }),
@@ -346,22 +439,37 @@ describe('MemoryEgressService', () => {
       expect((second.payload as { excerpt: string }).excerpt).not.toBe(page.excerpt)
     })
 
-    it('输入不对直接拒绝,不算一次读取', async () => {
+    it('输入不对直接拒绝:不读记忆,但照样计次、扣额度、各记一行', async () => {
+      await seed('alice')
       await allow('alice', { memory: 'allow' })
-      const bad: [Promise<EgressResult>][] = [
-        [svc.search(alice, {})],
-        [svc.search(alice, { query: '   ' })],
-        [svc.search(alice, { query: 'x'.repeat(501) })],
-        [svc.search(alice, { query: 'x', stores: 'memory' })],
-        [svc.search(alice, { query: 'x', stores: ['memory', 'life:health'] })],
-        [svc.search(alice, { query: 'x', stores: [1] })],
-        [svc.read(alice, {})],
-        [svc.read(alice, { id: 'memory:x', revision: 'short' })],
-        [svc.read(alice, { id: 'memory:x', revision: 'a'.repeat(64), offset: -1 })],
-        [svc.read(alice, { id: 'memory:x', revision: 'a'.repeat(64), offset: 1.5 })],
+      const bad: (() => Promise<EgressResult>)[] = [
+        () => svc.search(alice, {}),
+        () => svc.search(alice, { query: '   ' }),
+        () => svc.search(alice, { query: 'x'.repeat(501) }),
+        () => svc.search(alice, { query: 'x', stores: 'memory' }),
+        () => svc.search(alice, { query: 'x', stores: ['memory', 'life:health'] }),
+        () => svc.search(alice, { query: 'x', stores: [1] }),
+        () => svc.read(alice, {}),
+        () => svc.read(alice, { id: 'memory:x', revision: 'short' }),
+        () => svc.read(alice, { id: 'memory:x', revision: 'a'.repeat(64), offset: -1 }),
+        () => svc.read(alice, { id: 'memory:x', revision: 'a'.repeat(64), offset: 1.5 }),
+        () => svc.invalid(alice, 'unknown', 'unknown tool'),
       ]
-      for (const [p] of bad) expect(await p).toMatchObject({ ok: false, code: 'invalid' })
-      expect(log()).toEqual([])
+      for (const call of bad) expect(await call()).toMatchObject({ ok: false, code: 'invalid' })
+      // 没有去打开记忆。
+      expect((svc as unknown as { stacks: Map<string, unknown> }).stacks.size).toBe(0)
+      // 每次一行;行里没有对方传来的字。
+      const rows = log()
+      expect(rows).toHaveLength(bad.length)
+      for (const row of rows) {
+        expect(row).toMatchObject({ outcome: 'invalid', bytes: 0, cost: EGRESS_MIN_CALL_BYTES, sources: [] })
+        expect(row).not.toHaveProperty('query')
+        expect(row).not.toHaveProperty('ids')
+      }
+      expect(rows.at(-1)!.tool).toBe('unknown')
+      // 计入每分钟次数:加上有效调用凑满三十次之后,下一次无效调用也被限流。
+      for (let i = bad.length; i < EGRESS_CALLS_PER_MINUTE; i++) expect((await svc.search(alice, { query: '租金' })).ok).toBe(true)
+      expect(await svc.search(alice, {})).toMatchObject({ ok: false, code: 'rate_limited' })
     })
   })
 
@@ -427,7 +535,8 @@ describe('MemoryEgressService', () => {
       let refused = 0
       for (let i = 0; i < cap + 200; i++) {
         clock += 2100 // 每分钟不到 30 次,只撞每日额度
-        const r = await svc.search(alice, { query: `刷 ${i}` })
+        // 用对方能造出的最大的一行:问题写满,全是四字节的字。
+        const r = await svc.search(alice, { query: `${'😀'.repeat(480)}${i}` })
         if (!r.ok) {
           expect(r.code).toBe('budget_exhausted')
           refused++
@@ -442,7 +551,8 @@ describe('MemoryEgressService', () => {
       expect(rows[1]).toMatchObject({ tool: 'read_memory', ids: [first.id], outcome: 'ok' })
       const file = join(egressRoot, 'user', 'alice', 'access.jsonl')
       expect(existsSync(`${file}.1`)).toBe(false)
-      expect(statSync(file).size).toBeLessThan(EGRESS_LOG_ROTATE_BYTES / 4)
+      // 一把钥匙用最大的行刷满一天,也到不了一次轮转。
+      expect(statSync(file).size).toBeLessThan(EGRESS_LOG_ROTATE_BYTES / 2)
     }, 60_000)
 
     it('每日字节上限按访问记录算,重启不清零;换一天恢复', async () => {
@@ -495,6 +605,24 @@ describe('MemoryEgressService', () => {
       expect(readFileSync(file, 'utf8')).not.toContain('八千')
       expect(await svc.readLog('alice', 2)).toEqual([rows[2], rows[1]])
       expect(await svc.readLog('bob')).toEqual([])
+    })
+
+    it('对方传来的 id 和问题进记录前截短、去掉控制字符:一行撑不大', async () => {
+      await seed('alice')
+      await allow('alice', { memory: 'allow' })
+      await svc.read(alice, { id: '\u0001'.repeat(400), revision: 'a'.repeat(64) })
+      // 读取的 id 最长 400 个码元:200 个四字节的字正好顶格。
+      await svc.read(alice, { id: '😀'.repeat(200), revision: 'a'.repeat(64) })
+      await svc.search(alice, { query: `租金${'\u0007\ud800'.repeat(200)}` })
+      const lines = readFileSync(join(egressRoot, 'user', 'alice', 'access.jsonl'), 'utf8').split('\n').filter(Boolean)
+      expect(lines).toHaveLength(3)
+      for (const line of lines) expect(Buffer.byteLength(line)).toBeLessThan(900)
+      const rows = log()
+      expect([...rows[0]!.ids![0]!]).toHaveLength(EGRESS_LOG_ID_CHARS)
+      expect([...rows[1]!.ids![0]!]).toHaveLength(EGRESS_LOG_ID_CHARS)
+      // eslint-disable-next-line no-control-regex
+      expect(lines.join('')).not.toMatch(/\\u00[01][0-9a-f]|\\ud800/)
+      expect(rows[2]!.query!.startsWith('租金')).toBe(true)
     })
 
     it('超过大小上限时轮转,旧记录仍读得到', async () => {

@@ -23,6 +23,7 @@ import { writeFileAtomic, type Logger } from '@gotong/core'
 import {
   checkEgressPolicyInput,
   egressPolicyOff,
+  egressVerdict,
   readEgressPolicy,
   type EgressPolicy,
   type EgressPolicyCheck,
@@ -33,6 +34,11 @@ import { ownerDir } from '@gotong/service-memory-file'
 export const EGRESS_LOG_ROTATE_BYTES = 4 * 1024 * 1024
 /** 记录里问题最多留多少个字。问题是外部 agent 写的,只留够成员认出「它在查什么」的长度。 */
 export const EGRESS_LOG_QUERY_CHARS = 200
+/** 记录里一个条目 id 最多留多少个字。读取时的 id 是对方传来的,不能让它把一行撑大。 */
+export const EGRESS_LOG_ID_CHARS = 120
+/** 控制字符、行分隔符、落单的代理项:写进 JSON 每个要转义成六个字节,只会把行撑大。 */
+const UNPRINTABLE = /[\u0000-\u001f\u007f-\u009f\u2028\u2029]|[\ud800-\udfff]/gu
+const clip = (text: string, max: number): string => [...text.replace(UNPRINTABLE, ' ')].slice(0, max).join('')
 const STATE_VERSION = 1
 
 export interface EgressLogRow {
@@ -121,6 +127,29 @@ function readState(raw: unknown): EgressState {
   return { version: STATE_VERSION, windows: readTimes(raw.windows), pending, cooldowns: readTimes(raw.cooldowns), asks }
 }
 
+/**
+ * 规则变了之后,不再是「先问」的来源上的窗口和待批都作废。返回有没有改动。
+ * 冷却和当天次数不动:它们只会让访问更少。
+ */
+function voidLapsedAsks(state: EgressState, policy: EgressPolicy): boolean {
+  const stillAsk = (source: string): boolean => egressVerdict(policy, source) === 'ask'
+  let dirty = false
+  for (const [key, row] of Object.entries(state.windows)) {
+    for (const source of Object.keys(row)) {
+      if (stillAsk(source)) continue
+      delete row[source]
+      dirty = true
+    }
+    if (Object.keys(row).length === 0) delete state.windows[key]
+  }
+  const kept = state.pending.filter((p) => stillAsk(p.source))
+  if (kept.length !== state.pending.length) {
+    state.pending = kept
+    dirty = true
+  }
+  return dirty
+}
+
 export interface EgressStoreOptions {
   /** `<space>/butler/egress`(见 `butlerEgressRoot`)。 */
   rootDir: string
@@ -178,16 +207,52 @@ export class EgressStore {
     return raw === null ? egressPolicyOff() : readEgressPolicy(raw)
   }
 
-  /** 校验通过才落盘;不通过原样返回原因,盘上的规则不变。 */
+  /**
+   * 校验通过才落盘;不通过原样返回原因,盘上的规则不变。
+   *
+   * 落盘之前先把不再是「先问」的来源上的窗口和待批作废(总开关关掉 ⇒ 全部作废)。否则成员
+   * 同意之后改成拒绝、半小时内又改回先问,那个窗口会原样复活——对方不用再申请就能读。
+   * 先清再写:中途失败时窗口已经没了而规则还是旧的,是更少的访问。
+   */
   async savePolicy(userId: string, raw: unknown): Promise<EgressPolicyCheck> {
     const checked = checkEgressPolicyInput(raw)
     if (!checked.ok) return checked
-    await this.serial(userId, () => this.writeJson(userId, 'policy.json', checked.policy))
+    await this.serial(userId, async () => {
+      let state: EgressState
+      let dirty: boolean
+      try {
+        state = await this.loadState(userId)
+        dirty = voidLapsedAsks(state, checked.policy)
+      } catch (err) {
+        // 状态读不出来:成员正在明确地重设规则,借这一步把它重置成空(没有窗口、没有待批)。
+        this.logger.warn('memory egress: state unreadable on policy save, reset', { userId, err: String(err) })
+        state = emptyEgressState()
+        dirty = true
+      }
+      if (dirty) await this.writeJson(userId, 'state.json', state)
+      await this.writeJson(userId, 'policy.json', checked.policy)
+    })
     return checked
   }
 
+  /** 宽松地读:读不出来按空状态算(没有窗口 ⇒ 更少的访问)。只用于「现在能读什么」。 */
   async readState(userId: string): Promise<EgressState> {
     return readState(await this.readJson(join(this.dir(userId), 'state.json')))
+  }
+
+  /**
+   * 严格地读,给「读-改-写」用:只有文件不存在才算空。读不了、解析不了都抛出——空状态里
+   * 没有冷却、没有当天次数,把它当真再写回去,就把这两道限制清零了。
+   */
+  private async loadState(userId: string): Promise<EgressState> {
+    let text: string
+    try {
+      text = await readFile(join(this.dir(userId), 'state.json'), 'utf8')
+    } catch (err) {
+      if (missing(err)) return emptyEgressState()
+      throw err
+    }
+    return readState(JSON.parse(text) as unknown)
   }
 
   /**
@@ -195,13 +260,15 @@ export class EgressStore {
    *
    * `change` 可以是异步的(「先问」要在同一段里核对、建待批项、再记下它)。**里面不能再调本
    * store 的任何方法**:它们排在同一条链上,等的正是这一段结束。
+   *
+   * 状态文件在但读不出来时抛出(见 {@link loadState}),调用方按「现在办不了」处理。
    */
   async updateState<T>(
     userId: string,
     change: (state: EgressState) => { write: boolean; result: T } | Promise<{ write: boolean; result: T }>,
   ): Promise<T> {
     return this.serial(userId, async () => {
-      const state = await this.readState(userId)
+      const state = await this.loadState(userId)
       const { write, result } = await change(state)
       if (write) await this.writeJson(userId, 'state.json', state)
       return result
@@ -225,7 +292,8 @@ export class EgressStore {
         const line: EgressLogRow = {
           at: new Date(this.now()).toISOString(),
           ...row,
-          ...(row.query !== undefined ? { query: [...row.query].slice(0, EGRESS_LOG_QUERY_CHARS).join('') } : {}),
+          ...(row.query !== undefined ? { query: clip(row.query, EGRESS_LOG_QUERY_CHARS) } : {}),
+          ...(row.ids !== undefined ? { ids: row.ids.map((id) => clip(id, EGRESS_LOG_ID_CHARS)) } : {}),
         }
         await appendFile(file, `${JSON.stringify(line)}\n`, { mode: 0o600 })
         return true

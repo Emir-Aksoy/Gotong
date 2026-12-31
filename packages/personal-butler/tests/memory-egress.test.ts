@@ -8,12 +8,14 @@ import { describe, expect, it } from 'vitest'
 import {
   checkEgressPolicyInput,
   egressPolicyOff,
+  egressMemoryEntryAllowed,
   egressScope,
   egressSourceLabel,
   egressSources,
   egressVerdict,
   readEgressPolicy,
   scopeHasLife,
+  scopeLifeDomains,
   scopeLifeNodes,
   scopeMemoryNet,
   type EgressPolicy,
@@ -27,7 +29,7 @@ const policy = (sources: Record<string, string>, enabled = true): EgressPolicy =
   readEgressPolicy({ version: 1, enabled, sources })
 
 describe('来源名单', () => {
-  it('五个记忆店加三本非敏感档案;心境和财务不在名单上', () => {
+  it('四个记忆店加三本非敏感档案;心境和财务不在名单上', () => {
     expect(egressSources()).toEqual(ALL)
     expect(egressSources()).not.toContain('life:mind')
     expect(egressSources()).not.toContain('life:finance')
@@ -200,5 +202,21 @@ describe('过滤发生在召回之前', () => {
     expect(scopeLifeNodes(nodes, new Set(['life', 'memory']))).toEqual([])
     expect(scopeHasLife(new Set(['memory', 'life:health']))).toBe(true)
     expect(scopeHasLife(new Set(['memory', 'knowledge']))).toBe(false)
+    expect([...scopeLifeDomains(new Set(['memory', 'life:health', 'life:career']))].sort()).toEqual(['career', 'health'])
+    expect(scopeLifeDomains(new Set(['life', 'memory'])).size).toBe(0)
+  })
+
+  it('「记忆」只给整理后留下的长期记忆:逐轮对话记录、别的种类、读不懂的一律不给', () => {
+    expect(egressMemoryEntryAllowed({ kind: 'semantic', text: '对花生过敏' } as never)).toBe(true)
+    expect(egressMemoryEntryAllowed({ kind: 'semantic', meta: { tier: 'fact' } })).toBe(true)
+    // 每轮结束时自动捕获的对话原文。
+    expect(egressMemoryEntryAllowed({ kind: 'episodic', meta: { turn: true } })).toBe(false)
+    // 模型自己记下的按时间的记录:同一个种类,也不给。
+    expect(egressMemoryEntryAllowed({ kind: 'episodic' })).toBe(false)
+    // 标记在、种类变了(以后别处也存原文):仍然不给。
+    expect(egressMemoryEntryAllowed({ kind: 'semantic', meta: { turn: true } })).toBe(false)
+    // 以后多出来的种类默认不给。
+    expect(egressMemoryEntryAllowed({ kind: 'working' })).toBe(false)
+    expect(egressMemoryEntryAllowed({})).toBe(false)
   })
 })

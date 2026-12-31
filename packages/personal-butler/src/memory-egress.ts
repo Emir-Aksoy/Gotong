@@ -4,7 +4,7 @@
  * 出口是把成员的记忆交给**别人的模型**读,所以每一步都往「不给」的方向失败:
  *
  *   - 规则读不懂、缺项、版本不认识、没开启 ⇒ 全部拒绝。
- *   - 来源是一张固定名单({@link egressSources}):五个记忆店,加每本**非敏感**生活档案。
+ *   - 来源是一张固定名单({@link egressSources}):四个记忆店,加每本**非敏感**生活档案。
  *     敏感档案(心境、财务)不在名单上——不是「默认拒绝、可以改」,是根本没有这一项,
  *     手改规则文件也放不出来。
  *   - 规则在**召回之前**生效({@link scopeMemoryNet} / {@link scopeLifeNodes}):不放行的来源
@@ -162,6 +162,31 @@ export function scopeMemoryNet(net: MemoryNet, searchable: ReadonlySet<string>):
   if (net.nodes.every((n) => searchable.has(n.store))) return net
   const nodes = net.nodes.filter((n) => searchable.has(n.store))
   return { nodes, edges: deriveEdges(nodes) }
+}
+
+/**
+ * 「记忆」这个来源里,哪些条目可以交出去:只有阿同整理后留下的长期记忆(`semantic`)。
+ *
+ * 按时间记下的逐轮对话(`episodic`)不给。那里面成员的话和**阿同的回复**逐字记着,交出去就等于
+ * 交出对话记录;而且是敏感档案的旁路:成员问过财务或心境,阿同照着档案答出来的那一轮就在里面。
+ * 写成「只认 semantic」而不是「排除 episodic」,以后多出别的种类也默认不给。`meta.turn` 是对话
+ * 捕获自己打的标记,多查一道。
+ *
+ * 管不到的:整理时保留的是**成员的原话**(见 `personal-memory` 的 `packEvidence`),所以长期记忆里
+ * 有成员逐字说过的话,包括他主动聊起的财务和心境。这一层按档案分不开,只能在面板和文档里如实
+ * 告诉成员。
+ */
+export function egressMemoryEntryAllowed(entry: { readonly kind?: unknown; readonly meta?: unknown }): boolean {
+  if (entry.kind !== 'semantic') return false
+  const meta = entry.meta
+  return !(typeof meta === 'object' && meta !== null && (meta as { turn?: unknown }).turn === true)
+}
+
+/** 范围里放行了哪几本生活档案(档案 id,不带前缀)。列举档案时只读这几本。 */
+export function scopeLifeDomains(searchable: ReadonlySet<string>): Set<string> {
+  const out = new Set<string>()
+  for (const s of searchable) if (s.startsWith(EGRESS_LIFE_PREFIX)) out.add(s.slice(EGRESS_LIFE_PREFIX.length))
+  return out
 }
 
 /** 只留放行的那几本档案的条目。 */

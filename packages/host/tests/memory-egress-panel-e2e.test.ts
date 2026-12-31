@@ -11,12 +11,15 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import { Hub, Space } from '@gotong/core'
 import { openIdentityStore, type IdentityStore } from '@gotong/identity'
-import { FileInboxStore } from '@gotong/inbox'
+import { FileInboxStore, HumanInboxParticipant } from '@gotong/inbox'
 import { serveWeb, type WebServerHandle } from '@gotong/web'
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 
 import { ButlerUserActivity } from '../src/butler-user-activity.js'
 import { FileButlerUserIsolation } from '../src/butler-user-isolation.js'
 import { butlerEgressRoot } from '../src/butler-space-dirs.js'
+import { HostInboxService } from '../src/inbox-service.js'
 import { EgressStore } from '../src/memory-egress-store.js'
 import { buildMemoryEgressSurfaces } from '../src/memory-egress-wiring.js'
 import { openButlerMemory } from '../src/personal-butler-memory.js'
@@ -111,7 +114,21 @@ describe('记忆出口:成员自助面板(端到端)', () => {
     tmp = await mkdtemp(join(tmpdir(), 'egress-panel-e2e-'))
     memoryRoot = join(tmp, 'butler', 'memory')
     const init = await Space.init(tmp, { name: 'egress-panel-e2e' })
-    hub = new Hub({ space: init.space })
+    hub = new Hub({
+      space: init.space,
+      // 与生产 main.ts 的 suspendNotifier 同一件事:挂起的任务落进身份库,同意时才恢复得了。
+      suspendNotifier: (task, by, s) => {
+        identity.persistSuspendedTask({
+          taskId: task.id,
+          agentId: by,
+          hubId: 'local',
+          originUserId: task.origin?.userId ?? null,
+          resumeAt: s.resumeAt,
+          state: s.state,
+          taskJson: JSON.stringify(task),
+        })
+      },
+    })
     await hub.start()
     const adminToken = (await init.space.createAdmin('Owner')).token
     identity = openIdentityStore({ dbPath: join(tmp, 'identity.sqlite') })
@@ -124,6 +141,7 @@ describe('记忆出口:成员自助面板(端到端)', () => {
 
     const inbox = new FileInboxStore(tmp)
     inbox.ensureDirs()
+    hub.register(new HumanInboxParticipant({ store: inbox }))
     const surfaces =
       opts.wired === false
         ? {}
@@ -139,6 +157,7 @@ describe('记忆出口:成员自助面板(端到端)', () => {
       host: '127.0.0.1',
       port: 0,
       identity,
+      inbox: new HostInboxService({ hub, store: inbox, identity }),
       adminLoginRateLimit: { max: opts.rate ?? 200, windowSec: 60 },
       ...(opts.allowedHosts ? { allowedHosts: opts.allowedHosts } : {}),
       ...surfaces,
@@ -367,6 +386,57 @@ describe('记忆出口:成员自助面板(端到端)', () => {
     await api(mia, 'PUT', '/api/me/egress/policy', { enabled: true, sources: { memory: 'allow' } })
     hostHeader = 'whatever.example'
     expect(await mcpStatus(key)).toBe(200)
+  })
+
+  it('整条链:官方 SDK 客户端申请 → 成员在 /me 待办里同意 → 同一把钥匙搜得到、读得到', async () => {
+    expect((await api(mia, 'PUT', '/api/me/egress/policy', { enabled: true, sources: { memory: 'ask' } })).status).toBe(200)
+    const issued = await json<{ key: string }>(await api(mia, 'POST', '/api/me/egress/keys', { label: 'Claude', days: 30 }))
+    const client = new Client({ name: 'egress-chain-e2e', version: '1.0.0' })
+    await client.connect(
+      new StreamableHTTPClientTransport(new URL(`${server.url}/mcp/memory`), {
+        requestInit: { headers: { authorization: `Bearer ${issued.key}` } },
+      }),
+    )
+    const call = async (name: string, args: Record<string, unknown>): Promise<Record<string, unknown>> => {
+      const r = (await client.callTool({ name, arguments: args })) as { content: { text: string }[] }
+      return JSON.parse(r.content[0]!.text) as Record<string, unknown>
+    }
+    try {
+      expect(await call('search_memory', { query: '租金' })).toMatchObject({ hits: [], sources: { available: [], requestable: ['memory'] } })
+      expect(await call('request_access', { source: 'memory' })).toMatchObject({ status: 'pending' })
+
+      const items = (await json<{ items: { itemId: string; nonDelegable?: boolean; title: string }[] }>(await api(mia, 'GET', '/api/me/inbox'))).items
+      expect(items).toHaveLength(1)
+      expect(items[0]).toMatchObject({ nonDelegable: true, title: '外部助手「Claude」想读你的记忆' })
+      const resolve = (who: Session): Promise<Response> =>
+        api(who, 'POST', `/api/me/inbox/${items[0]!.itemId}/resolve`, { decision: { kind: 'approval', approved: true } })
+      // 别的成员、所有者都替她批不了。
+      expect((await resolve(noah)).status).not.toBe(200)
+      expect((await resolve(owner)).status).not.toBe(200)
+      expect(await call('search_memory', { query: '租金' })).toMatchObject({ hits: [] })
+      expect((await resolve(mia)).status).toBe(200)
+
+      const found = (await call('search_memory', { query: '租金' })) as { hits: { id: string; revision: string; excerpt: string }[] }
+      expect(found.hits[0]!.excerpt).toContain('八千')
+      const page = await call('read_memory', { id: found.hits[0]!.id, revision: found.hits[0]!.revision })
+      expect(String(page.excerpt)).toContain('八千')
+      expect(await call('request_access', { source: 'memory' })).toMatchObject({ status: 'granted' })
+      // 成员在面板上看得到这一串。
+      const log = await json<{ rows: { tool: string; outcome: string }[] }>(await api(mia, 'GET', '/api/me/egress/log'))
+      expect(log.rows.map((r) => `${r.tool}:${r.outcome}`).reverse()).toEqual([
+        'policy:saved_on',
+        'key:issued',
+        'search_memory:ok',
+        'request_access:ask_sent',
+        'search_memory:ok',
+        'request_access:approved',
+        'search_memory:ok',
+        'read_memory:ok',
+        'request_access:ask_granted',
+      ])
+    } finally {
+      await client.close()
+    }
   })
 
   it('写接口有限流', async () => {

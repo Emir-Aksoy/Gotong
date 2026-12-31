@@ -4,7 +4,7 @@
  * `handleImMessage`)、真实的记忆与出口状态文件。只有两样是假的:IM 平台本身(一个记下
  * 发出消息的桥)和时钟。
  */
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -122,6 +122,9 @@ describe('记忆出口:先问', () => {
         pushes.push({ userId, text })
         return { delivered: true }
       },
+      // 与生产接线(memory-egress-wiring.ts)同一个判断。
+      keyActive: (userId, credentialId) =>
+        identity.listEgressKeys(userId).some((k) => k.credentialId === credentialId && k.expiresAt > clock.t),
       logger: silent,
       now: () => clock.t,
     })
@@ -155,7 +158,7 @@ describe('记忆出口:先问', () => {
     )
 
     await boot()
-    const issued = identity.issueEgressKey({ userId: mia, label: 'Claude' })
+    const issued = identity.issueEgressKey({ userId: mia, label: 'Claude', now: clock.t })
     caller = { userId: mia, credentialId: issued.credentialId, label: issued.label }
     await bridge.say(`/bind ${identity.issueImBindingCode({ userId: mia }).code}`)
   })
@@ -264,6 +267,97 @@ describe('记忆出口:先问', () => {
     expect(await storesHit()).toEqual(['knowledge', 'memory'])
     await policy({ memory: 'allow', knowledge: 'deny' })
     expect(await storesHit()).toEqual(['memory'])
+  })
+
+  it('同意过的窗口不会复活:改成拒绝再改回「先问」、或关掉总开关再打开,都要重新申请', async () => {
+    await policy({ memory: 'allow', knowledge: 'ask' })
+    await ask('knowledge')
+    await bridge.say(`/approve ${await code()}`)
+    expect(await storesHit()).toEqual(['knowledge', 'memory'])
+
+    await policy({ memory: 'allow', knowledge: 'deny' })
+    await policy({ memory: 'allow', knowledge: 'ask' })
+    expect((await search()).sources).toEqual({ available: ['memory'], requestable: ['knowledge'] })
+    expect((await service.store.readState(mia)).windows).toEqual({})
+
+    // 重新申请、同意,再关掉总开关又打开。
+    expect(await ask('knowledge')).toMatchObject({ status: 'pending' })
+    await bridge.say(`/approve ${await code()}`)
+    expect(await storesHit()).toEqual(['knowledge', 'memory'])
+    await service.savePolicy(mia, { enabled: false, sources: { memory: 'allow', knowledge: 'ask' } })
+    await policy({ memory: 'allow', knowledge: 'ask' })
+    expect((await search()).sources).toEqual({ available: ['memory'], requestable: ['knowledge'] })
+    // 别的规则改动不误伤还作数的窗口。
+    expect(await ask('knowledge')).toMatchObject({ status: 'pending' })
+    await bridge.say(`/approve ${await code()}`)
+    await policy({ memory: 'deny', knowledge: 'ask', task: 'allow' })
+    expect((await search()).sources!.available).toContain('knowledge')
+  })
+
+  it('等待期间成员把来源改成拒绝,再点同意:不开窗口,成员收到「已失效」', async () => {
+    await policy({ memory: 'allow', knowledge: 'ask' })
+    await ask('knowledge')
+    const shortCode = await code()
+    await policy({ memory: 'allow', knowledge: 'deny' })
+    await bridge.say(`/approve ${shortCode}`)
+    expect((await service.store.readState(mia)).windows).toEqual({})
+    expect(pushes.at(-1)!.text).toBe('外部助手「Claude」想读你的知识库——这条申请已失效,这次没有放行。需要的话让它重新申请。')
+    // 改回「先问」也不会凭那次同意放行。
+    await policy({ memory: 'allow', knowledge: 'ask' })
+    expect(await storesHit()).toEqual(['memory'])
+  })
+
+  it('等待期间规则文件被直接改掉(没走保存入口,待批还在):同意时再核对一次规则,不开窗口', async () => {
+    await policy({ memory: 'allow', knowledge: 'ask' })
+    await ask('knowledge')
+    const shortCode = await code()
+    writeFileSync(
+      join(tmp, 'butler', 'egress', 'user', mia, 'policy.json'),
+      JSON.stringify({ version: 1, enabled: true, sources: { memory: 'allow', knowledge: 'deny' } }),
+    )
+    // 夹具自检:保存入口没被调用,所以那条待批还在状态里——拦下它的只能是同意时的核对。
+    expect((await service.store.readState(mia)).pending).toHaveLength(1)
+    await bridge.say(`/approve ${shortCode}`)
+    expect((await service.store.readState(mia)).windows).toEqual({})
+    expect((await outcomes()).at(-1)).toBe('void')
+    expect(pushes.at(-1)!.text).toContain('已失效')
+  })
+
+  it('等待期间钥匙被所有者吊销(不经过出口)或过期,再点同意:不开窗口,成员收到「已失效」', async () => {
+    await policy({ memory: 'allow', knowledge: 'ask' })
+    await ask('knowledge')
+    // 阳性对照在「在聊天窗同意后…」那条:同样的步骤、钥匙还在时会开窗口。
+    // 所有者走凭证管理接口吊销:只删凭证,不会通知出口清状态。
+    expect(identity.revokeEgressKey(mia, caller.credentialId)).toBe(true)
+    await bridge.say(`/approve ${await code()}`)
+    expect((await service.store.readState(mia)).windows).toEqual({})
+    expect(pushes.at(-1)!.text).toContain('已失效')
+    expect((await outcomes()).at(-1)).toBe('void')
+
+    // 过期的钥匙同理。
+    const short = identity.issueEgressKey({ userId: mia, label: 'Soon', ttlMs: 60 * MIN, now: clock.t })
+    const soon: EgressCaller = { userId: mia, credentialId: short.credentialId, label: short.label }
+    expect(await ask('knowledge', soon)).toMatchObject({ status: 'pending' })
+    clock.t += 61 * MIN
+    await bridge.say(`/approve ${await code()}`)
+    expect((await service.store.readState(mia)).windows).toEqual({})
+    expect(pushes.at(-1)!.text).toContain('已失效')
+  })
+
+  it('状态文件在但读不出来:申请不办,冷却和当天次数不会被清零', async () => {
+    await policy({ knowledge: 'ask' })
+    await ask('knowledge')
+    await bridge.say(`/deny ${await code()}`)
+    expect(await ask('knowledge')).toMatchObject({ status: 'denied' })
+    const file = join(tmp, 'butler', 'egress', 'user', mia, 'state.json')
+    const good = readFileSync(file, 'utf8')
+    writeFileSync(file, '{ not json')
+    expect(await ask('knowledge')).toMatchObject({ error: 'unavailable' })
+    expect(await pendingItems()).toEqual([])
+    // 文件没有被一份空状态盖掉;恢复之后冷却还在。
+    expect(readFileSync(file, 'utf8')).toBe('{ not json')
+    writeFileSync(file, good)
+    expect(await ask('knowledge')).toMatchObject({ status: 'denied' })
   })
 
   it('拒绝后一小时内再申请直接返回已拒绝,不建项、不发消息', async () => {

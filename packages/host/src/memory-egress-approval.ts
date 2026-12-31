@@ -135,6 +135,11 @@ export interface MemoryEgressApprovalOptions {
   push?: () => ((userId: string, text: string) => Promise<ButlerPushResult>) | undefined
   /** 成员本地时区(分钟偏移)。与推送闸、主动提醒同一个默认值。 */
   tzOffsetMinutes?: number
+  /**
+   * 这把钥匙此刻还作数吗(没被吊销、没过期)。成员同意时核对一次:所有者吊销别人的钥匙走的是
+   * 凭证管理接口,不经过出口,状态里那条待批还在。不给就不核对。
+   */
+  keyActive?: (userId: string, credentialId: string) => boolean
   logger: Logger
   now?: () => number
 }
@@ -175,7 +180,7 @@ export class MemoryEgressApproval implements Participant, EgressAccessRequester 
     const now = this.now()
     const local = memberLocalNow(now, this.tz)
     const key = caller.credentialId
-    const step = await service.store.updateState<AskStep>(caller.userId, async (state) => {
+    const step = await service.store.updateState<AskStep>(caller.userId, async (state): Promise<{ write: boolean; result: AskStep }> => {
       const until = state.windows[key]?.[source] ?? 0
       if (until > now) return { write: false, result: { status: 'granted', seconds: Math.ceil((until - now) / 1000) } }
 
@@ -206,6 +211,10 @@ export class MemoryEgressApproval implements Participant, EgressAccessRequester 
       state.pending.push({ itemId, key, source, askedAt: now })
       state.asks[key] = { day: local.date, count: asked + 1 }
       return { write: true, result: { status: 'pending', fresh: true, itemId } }
+    }).catch((err: unknown): AskStep => {
+      // 状态文件在但读不出来:冷却和当天次数都核对不了,这次不办。
+      this.opts.logger.warn('memory egress ask: state unreadable', { userId: caller.userId, err: String(err) })
+      return { status: 'unavailable' }
     })
 
     if (step.status === 'unavailable') {
@@ -231,7 +240,8 @@ export class MemoryEgressApproval implements Participant, EgressAccessRequester 
       }
       const result = await this.opts.hub.dispatch({
         from: caller.userId,
-        strategy: { kind: 'capability', capabilities: [EGRESS_ASK_CAPABILITY] },
+        // 指名派给自己:按能力派的话,别的参与者登记同一个能力就可能接走这条任务。
+        strategy: { kind: 'explicit', to: this.id },
         payload,
         origin: { orgId: 'local', userId: caller.userId },
         title: 'memory egress: access request',
@@ -312,11 +322,15 @@ export class MemoryEgressApproval implements Participant, EgressAccessRequester 
     // 转派已经被 `nonDelegable` 堵住;这里是第二道——万一有别的路改了归属,也不开窗口。
     const item = await this.opts.inbox.get(task.id)
     const byOwner = item?.userId === payload.userId
+    // 等待期间情况可能变了:来源不再是「先问」(改成拒绝、关了总开关),或钥匙被吊销、过期了。
+    // 这时再开窗口没有意义,还会让成员以为对方能读了——按「已失效」办,并告诉成员。
+    const stillAsk = egressVerdict(await this.opts.service.readPolicy(payload.userId), payload.source) === 'ask'
+    const keyAlive = this.opts.keyActive?.(payload.userId, key) ?? true
 
     type Outcome = 'granted' | 'denied' | 'expired' | 'not_owner' | 'void'
     const outcome = await this.opts.service.store.updateState<Outcome>(payload.userId, (s) => {
       const at = s.pending.findIndex((p) => p.itemId === task.id && p.key === key && p.source === payload.source)
-      // 状态里没有这条待批 ⇒ 不是从 `request()` 来的,或钥匙已被吊销并清理过。什么都不开。
+      // 状态里没有这条待批 ⇒ 不是从 `request()` 来的,或已经随规则变动、钥匙吊销清掉了。什么都不开。
       if (at < 0) return { write: false, result: 'void' }
       const [ask] = s.pending.splice(at, 1)
       if (!decision.approved) {
@@ -324,9 +338,13 @@ export class MemoryEgressApproval implements Participant, EgressAccessRequester 
         return { write: true, result: 'denied' }
       }
       if (!byOwner) return { write: true, result: 'not_owner' }
+      if (!stillAsk || !keyAlive) return { write: true, result: 'void' }
       if (now - ask!.askedAt > EGRESS_ASK_TTL_MS) return { write: true, result: 'expired' }
       s.windows[key] = { ...s.windows[key], [payload.source]: now + EGRESS_WINDOW_MS }
       return { write: true, result: 'granted' }
+    }).catch((err: unknown): Outcome => {
+      this.opts.logger.warn('memory egress ask: state unreadable on resume', { userId: payload.userId, err: String(err) })
+      return 'void'
     })
 
     await this.opts.service.store.appendLog(payload.userId, {

@@ -82,6 +82,30 @@ describe('enumerateLifeSearchNodes', () => {
     for (const leak of ['mind', 'finance', '吵架', '请客户', '敏感']) expect(all).not.toContain(leak)
   })
 
+  it('给了 only 就只读那几本:不在里面的档案连文件都不打开', async () => {
+    await archive.ensureRegistry()
+    await archive.appendRecord({ stream: 'health.condition', fields: { kind: '伤病', detail: '右膝疼' }, source: user })
+    await archive.appendRecord({ stream: 'career.project', fields: { name: '开第二家店', status: '进行' }, source: user })
+    const opened: string[] = []
+    const spy = {
+      readRegistry: () => archive.readRegistry(),
+      snapshot: (domain: string) => {
+        opened.push(domain)
+        return archive.snapshot(domain)
+      },
+    } as Pick<typeof archive, 'readRegistry' | 'snapshot'>
+
+    expect((await enumerateLifeSearchNodes(spy, new Set(['health']))).map((n) => n.domain)).toEqual(['health'])
+    expect(opened).toEqual(['health'])
+    // only 不能把敏感档案放出来。
+    opened.length = 0
+    expect(await enumerateLifeSearchNodes(spy, new Set(['mind', 'finance']))).toEqual([])
+    expect(opened).toEqual([])
+    // 不给 only 时与原来一样:非敏感的全读。
+    expect(new Set((await enumerateLifeSearchNodes(spy)).map((n) => n.domain))).toEqual(new Set(['health', 'career']))
+    expect(opened.length).toBeGreaterThanOrEqual(2)
+  })
+
   it('档案分区:现状、目标、洞察、待澄清、规程补充都列,待确认提议不列', async () => {
     await archive.ensureRegistry()
     await archive.updateDossier('health', 0, (d, nextId) => ({
