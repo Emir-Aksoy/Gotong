@@ -37,7 +37,7 @@ import {
 
 /** 请求体上限。三个工具的入参都很小,超过这个数的不是正常调用。 */
 export const EGRESS_MAX_BODY_BYTES = 64 * 1024
-/** 同一个来源地址每分钟最多几次鉴权失败,超出后直接 429,不再查库。 */
+/** 同一个来源地址每分钟最多几次鉴权失败,超出后对认不出的请求回 429。真钥匙不受它影响。 */
 export const EGRESS_AUTH_FAILS_PER_MINUTE = 20
 
 /** `request_access` 的结果(M3 接上审批后才有;没接时这个工具不出现在清单里)。 */
@@ -189,14 +189,18 @@ export class MemoryEgressServer {
       sendJson(res, 405, { error: 'method_not_allowed', message: 'this endpoint only accepts POST' }, { allow: 'POST' })
       return
     }
-    if (this.tooManyAuthFails(meta.ip)) {
-      sendJson(res, 429, { error: 'rate_limited', message: 'too many failed attempts; slow down' }, { 'retry-after': '60' })
-      return
-    }
     const header = req.headers.authorization
     const token = typeof header === 'string' && /^Bearer /i.test(header) ? header.slice(7).trim() : ''
+    // 先认钥匙,认不出的才计数、才限流。反过来写(先看这个地址失败过多少次)会误伤:hub 放在
+    // 反向代理后面而没开代理信任时,所有请求是同一个来源地址,任何人连着发二十个错钥匙就能
+    // 让这个地址上的真钥匙也被拒一分钟。认一把钥匙只是一次哈希加一次索引查询(前缀不对的
+    // 连库都不查),省这点开销不值得换来一个谁都能按的停机开关。
     const auth = this.opts.identity.authenticateEgressKey(token, this.now())
     if (!auth) {
+      if (this.tooManyAuthFails(meta.ip)) {
+        sendJson(res, 429, { error: 'rate_limited', message: 'too many failed attempts; slow down' }, { 'retry-after': '60' })
+        return
+      }
       this.noteAuthFail(meta.ip)
       sendJson(res, 401, { error: 'unauthorized', message: 'a valid memory egress key is required' }, { 'www-authenticate': 'Bearer' })
       return

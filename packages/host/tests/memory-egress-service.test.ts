@@ -34,6 +34,8 @@ import { FileButlerUserIsolation } from '../src/butler-user-isolation.js'
 import {
   EGRESS_CALLS_PER_MINUTE,
   EGRESS_DAILY_BYTES,
+  EGRESS_MIN_CALL_BYTES,
+  EGRESS_REFUSAL_LOG_INTERVAL_MS,
   MemoryEgressService,
   type EgressCaller,
   type EgressResult,
@@ -301,7 +303,7 @@ describe('MemoryEgressService', () => {
 
   it('全部放行时,命中与阿同自己的 search_memory 一致', async () => {
     await seed('alice')
-    await allow('alice', Object.fromEntries(['memory', 'knowledge', 'task', 'dossier', 'session', 'life:health', 'life:career', 'life:decisions'].map((s) => [s, 'allow'])))
+    await allow('alice', Object.fromEntries(['memory', 'knowledge', 'task', 'dossier', 'life:health', 'life:career', 'life:decisions'].map((s) => [s, 'allow'])))
     const queries = ['咖啡机出水慢', '租金', '右膝疼', '二号店选址', '滤网']
     const viaEgress: string[][] = []
     for (const query of queries) viaEgress.push(hits(await svc.search(alice, { query })).map((h) => h.id))
@@ -364,7 +366,7 @@ describe('MemoryEgressService', () => {
   })
 
   describe('限量', () => {
-    it('每把钥匙每分钟 30 次,超出后告诉对方等多久;被限流的每分钟只记一行', async () => {
+    it('每把钥匙每分钟 30 次,超出后告诉对方等多久;被限流的调用限频记录', async () => {
       await seed('alice')
       await allow('alice', { memory: 'allow' })
       for (let i = 0; i < EGRESS_CALLS_PER_MINUTE; i++) {
@@ -382,7 +384,66 @@ describe('MemoryEgressService', () => {
       // 一分钟后恢复。
       clock = START + 61_000
       expect((await svc.search(alice, { query: '租金' })).ok).toBe(true)
+      // 再被限流:离上一行「被限流」不到十分钟,不再记;过了十分钟才记第二行。
+      const burst = async (): Promise<void> => {
+        for (let i = 0; i < EGRESS_CALLS_PER_MINUTE + 3; i++) await svc.search(alice, { query: '租金' })
+      }
+      await burst()
+      expect(log().filter((r) => r.outcome === 'rate_limited')).toHaveLength(1)
+      clock = START + 5000 + EGRESS_REFUSAL_LOG_INTERVAL_MS
+      await burst()
+      expect(log().filter((r) => r.outcome === 'rate_limited')).toHaveLength(2)
     })
+
+    it('每次调用至少扣一点额度,什么都没交出也扣;重启后接得回来', async () => {
+      await seed('alice')
+      // 开着,但一个来源都没放行:每次搜索都是空的。
+      await allow('alice', {})
+      for (let i = 0; i < 5; i++) expect(await svc.search(alice, { query: '租金' })).toMatchObject({ ok: true, bytes: 0 })
+      await svc.read(alice, { id: 'memory:x', revision: 'a'.repeat(64) })
+      expect(log().map((r) => r.cost)).toEqual(Array(6).fill(EGRESS_MIN_CALL_BYTES))
+      const store = new EgressStore({ rootDir: egressRoot, logger: silentLogger, now })
+      expect(await store.spentOn('alice', 'key-a', new Date(START).toISOString().slice(0, 10))).toBe(6 * EGRESS_MIN_CALL_BYTES)
+      // 真交出内容的调用按实际字节扣(比最小值大时)。
+      await allow('alice', { memory: 'allow', knowledge: 'allow' })
+      const res = await svc.search(alice, { query: '租金' })
+      expect(res.ok && res.bytes).toBeGreaterThan(EGRESS_MIN_CALL_BYTES)
+      expect(log().at(-1)!.cost).toBe(res.ok ? res.bytes : -1)
+      // 「重启」后再扣:接着之前的数往上加。
+      svc = newService()
+      await svc.search(alice, { query: '租金' })
+      const spent = await store.spentOn('alice', 'key-a', new Date(START).toISOString().slice(0, 10))
+      expect(spent).toBe(log().reduce((sum, r) => sum + (r.cost ?? 0), 0))
+    })
+
+    it('刷不满记录:一把钥匙一天能留下的行数有上限,早先读过什么的那一行挤不掉', async () => {
+      await seed('alice')
+      await allow('alice', { memory: 'allow' })
+      const first = hits(await svc.search(alice, { query: '租金' }))[0]!
+      await svc.read(alice, { id: first.id, revision: first.revision })
+      // 之后关掉所有来源,用最便宜的调用猛刷一整天的量还多。
+      await allow('alice', {})
+      const cap = EGRESS_DAILY_BYTES / EGRESS_MIN_CALL_BYTES
+      let refused = 0
+      for (let i = 0; i < cap + 200; i++) {
+        clock += 2100 // 每分钟不到 30 次,只撞每日额度
+        const r = await svc.search(alice, { query: `刷 ${i}` })
+        if (!r.ok) {
+          expect(r.code).toBe('budget_exhausted')
+          refused++
+        }
+      }
+      expect(refused).toBeGreaterThanOrEqual(200)
+      const rows = log()
+      // 调用行不超过额度允许的数;「额度用完」只隔十分钟记一行,不是每次一行。
+      expect(rows.filter((r) => r.cost !== undefined).length).toBeLessThanOrEqual(cap)
+      expect(rows.filter((r) => r.outcome === 'budget_exhausted').length).toBeLessThan(10)
+      // 最早那两行还在当前文件里,没有被轮转出去。
+      expect(rows[1]).toMatchObject({ tool: 'read_memory', ids: [first.id], outcome: 'ok' })
+      const file = join(egressRoot, 'user', 'alice', 'access.jsonl')
+      expect(existsSync(`${file}.1`)).toBe(false)
+      expect(statSync(file).size).toBeLessThan(EGRESS_LOG_ROTATE_BYTES / 4)
+    }, 60_000)
 
     it('每日字节上限按访问记录算,重启不清零;换一天恢复', async () => {
       await seed('alice')
@@ -423,6 +484,7 @@ describe('MemoryEgressService', () => {
       expect([...rows[0]!.query!]).toHaveLength(200)
       expect(rows[1]).toMatchObject({ tool: 'search_memory', sources: ['memory'], query: '租金', outcome: 'ok' })
       expect(rows[1]!.bytes).toBe(res.ok ? res.bytes : -1)
+      expect(rows[1]!.cost).toBe(Math.max(rows[1]!.bytes, EGRESS_MIN_CALL_BYTES))
       expect(rows[2]).toMatchObject({ tool: 'read_memory', sources: ['memory'], ids: [hit.id], outcome: 'ok' })
       expect(rows[2]!.bytes).toBeGreaterThan(0)
       expect(rows[2]).not.toHaveProperty('query')
@@ -466,7 +528,7 @@ describe('MemoryEgressService', () => {
   describe('不破坏现有保证', () => {
     it('一轮搜索加读取之后,记忆目录逐字节不变,也没有生成索引缓存', async () => {
       await seed('alice')
-      await allow('alice', Object.fromEntries(['memory', 'knowledge', 'task', 'dossier', 'session', 'life:health', 'life:career', 'life:decisions'].map((s) => [s, 'allow'])))
+      await allow('alice', Object.fromEntries(['memory', 'knowledge', 'task', 'dossier', 'life:health', 'life:career', 'life:decisions'].map((s) => [s, 'allow'])))
       const before = fingerprint(memoryRoot)
       expect(Object.keys(before).length).toBeGreaterThan(5)
       for (const query of ['咖啡机出水慢', '租金', '右膝疼', '选址']) {

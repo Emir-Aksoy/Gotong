@@ -28,8 +28,14 @@ export const EGRESS_POLICY_VERSION = 1
 export type EgressVerdict = 'allow' | 'ask' | 'deny'
 const VERDICTS: readonly EgressVerdict[] = ['allow', 'ask', 'deny']
 
-/** 联想网里的五个店。顺序就是面板和清单里的顺序。 */
-export const EGRESS_NET_SOURCES: readonly MemoryStore[] = ['memory', 'knowledge', 'task', 'dossier', 'session']
+/**
+ * 可以对外提供的联想网来源。顺序就是面板和清单里的顺序。
+ *
+ * 联想网还有第五个店 `session`(对话记录),**刻意不在这里**:阿同自己的搜索网在生产上并不
+ * 建对话记录的节点(建网时没有传会话窗),放一个放行了也搜不到东西的开关只会误导。哪天真要
+ * 把对话原文交给外部 agent,那是一个要单独拿主意的决定,不该靠一个早就摆在那里的开关生效。
+ */
+export const EGRESS_NET_SOURCES: readonly MemoryStore[] = ['memory', 'knowledge', 'task', 'dossier']
 
 /** 生活档案按本设规则,来源 id 是 `life:<档案 id>`。 */
 export const EGRESS_LIFE_PREFIX = `${LIFE_SEARCH_STORE}:`
@@ -49,7 +55,6 @@ export function egressSourceLabel(source: string): string | null {
     knowledge: '知识库',
     task: '任务本',
     dossier: '长任务档案',
-    session: '对话记录',
   }
   if (Object.hasOwn(net, source)) return net[source]!
   if (!egressSources().includes(source)) return null

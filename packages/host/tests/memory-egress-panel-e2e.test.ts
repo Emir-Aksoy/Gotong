@@ -169,7 +169,7 @@ describe('记忆出口:成员自助面板(端到端)', () => {
       await api(mia, 'GET', '/api/me/egress'),
     )
     expect(view).toMatchObject({ available: true, enabled: false, keys: [], askAvailable: true, endpointPath: '/mcp/memory' })
-    expect(view.sources.map((s) => s.id)).toEqual(['memory', 'knowledge', 'task', 'dossier', 'session', 'life:health', 'life:career', 'life:decisions'])
+    expect(view.sources.map((s) => s.id)).toEqual(['memory', 'knowledge', 'task', 'dossier', 'life:health', 'life:career', 'life:decisions'])
     expect(view.sources.every((s) => s.verdict === 'deny')).toBe(true)
     expect(view.sources.find((s) => s.id === 'life:health')!.label).toBe('健康档案')
     expect(view.limits).toEqual({

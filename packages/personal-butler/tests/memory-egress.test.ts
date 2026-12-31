@@ -21,7 +21,7 @@ import {
 import type { LifeSearchNode } from '../src/life-search.js'
 import type { MemoryNet } from '../src/memory-net.js'
 
-const ALL = ['memory', 'knowledge', 'task', 'dossier', 'session', 'life:health', 'life:career', 'life:decisions']
+const ALL = ['memory', 'knowledge', 'task', 'dossier', 'life:health', 'life:career', 'life:decisions']
 
 const policy = (sources: Record<string, string>, enabled = true): EgressPolicy =>
   readEgressPolicy({ version: 1, enabled, sources })
@@ -183,7 +183,7 @@ describe('过滤发生在召回之前', () => {
   })
 
   it('没有节点被滤掉时原样返回', () => {
-    expect(scopeMemoryNet(net, new Set(['memory', 'knowledge', 'task', 'session']))).toBe(net)
+    expect(scopeMemoryNet(net, new Set(['memory', 'knowledge', 'task', 'dossier']))).toBe(net)
   })
 
   it('范围为空时网也是空的', () => {

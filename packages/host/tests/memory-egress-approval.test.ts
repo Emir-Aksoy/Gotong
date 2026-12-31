@@ -28,7 +28,7 @@ import {
   EGRESS_WINDOW_MS,
   MemoryEgressApproval,
 } from '../src/memory-egress-approval.js'
-import { MemoryEgressService, type EgressCaller } from '../src/memory-egress-service.js'
+import { EGRESS_DAILY_BYTES, EGRESS_MIN_CALL_BYTES, MemoryEgressService, type EgressCaller } from '../src/memory-egress-service.js'
 import { openButlerMemory } from '../src/personal-butler-memory.js'
 
 const silent = { debug() {}, info() {}, warn() {}, error() {}, child() { return silent } }
@@ -296,7 +296,7 @@ describe('记忆出口:先问', () => {
   })
 
   it(`每把钥匙每天最多发起 ${EGRESS_ASKS_PER_DAY} 次;第二天(成员本地日)重新计`, async () => {
-    const sources = ['memory', 'knowledge', 'task', 'dossier', 'session', 'life:health', 'life:career']
+    const sources = ['memory', 'knowledge', 'task', 'dossier', 'life:health', 'life:career', 'life:decisions']
     await policy(Object.fromEntries(sources.map((s) => [s, 'ask'])))
     for (const source of sources.slice(0, EGRESS_ASKS_PER_DAY)) expect(await ask(source)).toMatchObject({ status: 'pending' })
     const refused = await ask(sources[EGRESS_ASKS_PER_DAY]!)
@@ -516,6 +516,20 @@ describe('记忆出口:先问', () => {
     expect(await pendingItems()).toHaveLength(1)
     expect((await pendingItems())[0]!.itemId).not.toBe(item!.itemId)
     expect((await service.store.readState(mia)).pending).toHaveLength(1)
+  })
+
+  it('申请也扣每日额度;额度用完之后申请同样被拒,不建项、不发消息', async () => {
+    await policy({ knowledge: 'ask', task: 'ask' })
+    expect(await ask('knowledge')).toMatchObject({ status: 'pending' })
+    const day = new Date(clock.t).toISOString().slice(0, 10)
+    expect(await service.store.spentOn(mia, caller.credentialId, day)).toBe(EGRESS_MIN_CALL_BYTES)
+    // 把今天的额度记成已经用完(「重启」后从记录接回)。
+    await service.store.appendLog(mia, { key: caller.credentialId, label: 'Claude', tool: 'read_memory', sources: [], bytes: 0, cost: EGRESS_DAILY_BYTES, outcome: 'ok' })
+    await hub.stop()
+    await boot()
+    expect(await approval.request(caller, 'task')).toMatchObject({ ok: false, code: 'budget_exhausted' })
+    expect(await pendingItems()).toHaveLength(1)
+    expect(pushes).toHaveLength(1)
   })
 
   it('申请与两个读工具共用每分钟的次数', async () => {

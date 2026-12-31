@@ -30,7 +30,7 @@ import {
 import { ownerDir } from '@gotong/service-memory-file'
 
 /** 访问记录超过这个大小就轮转(保留一份 `.1`)。 */
-export const EGRESS_LOG_ROTATE_BYTES = 1024 * 1024
+export const EGRESS_LOG_ROTATE_BYTES = 4 * 1024 * 1024
 /** 记录里问题最多留多少个字。问题是外部 agent 写的,只留够成员认出「它在查什么」的长度。 */
 export const EGRESS_LOG_QUERY_CHARS = 200
 const STATE_VERSION = 1
@@ -50,6 +50,11 @@ export interface EgressLogRow {
   ids?: string[]
   /** 交给对方的正文字节数。没交出内容时是 0。 */
   bytes: number
+  /**
+   * 这次调用从钥匙的每日额度里扣了多少。只有过了限量、真正执行了的调用才有——每次至少扣一个
+   * 最小值(哪怕什么都没交出),所以一把钥匙一天能留下的行数有上限,刷不满记录。
+   */
+  cost?: number
   outcome: string
 }
 
@@ -259,10 +264,10 @@ export class EgressStore {
   }
 
   /**
-   * 一把钥匙在某一天已经交出去多少字节。重启后用它把当天用量接回来——每日上限不能因为
-   * 进程重启就清零。`day` 是记录里 ISO 时间的日期前缀(UTC 日)。
+   * 一把钥匙在某一天已经用掉多少额度(各行 `cost` 之和)。重启后用它把当天用量接回来——每日
+   * 上限不能因为进程重启就清零。`day` 是记录里 ISO 时间的日期前缀(UTC 日)。
    */
-  async bytesOn(userId: string, key: string, day: string): Promise<number> {
+  async spentOn(userId: string, key: string, day: string): Promise<number> {
     const dir = this.dir(userId)
     let total = 0
     for (const name of ['access.jsonl', 'access.jsonl.1']) {
@@ -279,8 +284,10 @@ export class EgressStore {
         if (!line.includes(day)) continue
         try {
           const row = JSON.parse(line) as EgressLogRow
-          if (row.key === key && typeof row.at === 'string' && row.at.startsWith(day) && typeof row.bytes === 'number') {
-            total += row.bytes
+          if (row.key === key && typeof row.at === 'string' && row.at.startsWith(day)) {
+            // 老格式的行(没有 cost)按交出的字节算。
+            const spent = typeof row.cost === 'number' ? row.cost : row.bytes
+            if (typeof spent === 'number' && Number.isFinite(spent) && spent > 0) total += spent
           }
         } catch {
           // 半行,跳过。

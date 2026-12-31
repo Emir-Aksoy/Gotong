@@ -158,8 +158,9 @@ export class MemoryEgressApproval implements Participant, EgressAccessRequester 
 
   async request(caller: EgressCaller, source: string): Promise<EgressResult> {
     const { service } = this.opts
-    const throttled = await service.throttle(caller, TOOL)
-    if (throttled) return throttled
+    // 申请也走两道限量、也扣额度:它同样会留一行记录,不能成为刷记录的旁门。
+    const refused = await service.admit(caller, TOOL)
+    if (refused) return refused
 
     const known = egressSourceLabel(source) !== null
     const verdict = known ? egressVerdict(await service.readPolicy(caller.userId), source) : 'deny'
@@ -370,6 +371,7 @@ export class MemoryEgressApproval implements Participant, EgressAccessRequester 
     }
   }
 
+  /** 记一次申请(每次 `request()` 过了限量之后恰好调一次):扣额度,留一行。 */
   private async log(caller: EgressCaller, sources: string[], outcome: string): Promise<void> {
     await this.opts.service.store.appendLog(caller.userId, {
       key: caller.credentialId,
@@ -377,6 +379,7 @@ export class MemoryEgressApproval implements Participant, EgressAccessRequester 
       tool: TOOL,
       sources,
       bytes: 0,
+      cost: this.opts.service.spend(caller.credentialId, 0),
       outcome,
     })
   }

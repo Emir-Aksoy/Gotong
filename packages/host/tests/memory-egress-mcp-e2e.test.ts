@@ -127,11 +127,22 @@ describe('记忆出口 MCP 端点(端到端)', () => {
       await enable(mia, { memory: 'allow' })
       const apiKey = identity.issueApiKey({ userId: mia, label: 'device' }).key
       const session = identity.authenticatePassword({ email: 'mia@team.test', password: 'mia-strong-password' })
+      const ownerId = identity.listUsers().find((u) => u.email === 'owner@local')!.id
+      const ownerToken = identity.issueAdminToken({ userId: ownerId, label: 'e2e' }).token
+      // 阳性对照:这三样在成员接口上都是有效身份,所以下面的 401 说明的是「这扇门不认它们」。
+      for (const headers of [
+        { authorization: `Bearer ${apiKey}` },
+        { authorization: `Bearer ${ownerToken}` },
+        { cookie: `gotong_identity=${session.token}` },
+      ]) {
+        expect((await fetch(`${server.url}/api/me/inbox`, { headers })).status).toBe(200)
+      }
       const attempts: Record<string, string>[] = [
         {},
         { authorization: 'Bearer amx_not-a-real-key' },
         { authorization: `Bearer ${apiKey}` },
         { authorization: `Bearer ${adminToken}` },
+        { authorization: `Bearer ${ownerToken}` },
         { authorization: `Basic ${Buffer.from('mia@team.test:mia-strong-password').toString('base64')}` },
         // 浏览器登录状态:带上会话 cookie 也不认。
         { cookie: `gotong_identity=${session.token}; gotong_session=${session.token}` },
@@ -174,13 +185,19 @@ describe('记忆出口 MCP 端点(端到端)', () => {
       expect((await post({ authorization: `Bearer ${issued.key}` })).status).toBe(401)
     })
 
-    it('同一个地址连续鉴权失败太多次后直接 429', async () => {
+    it('同一个地址连续鉴权失败太多次后,认不出的请求得到 429;同一个地址上的真钥匙不受影响', async () => {
+      await enable(mia, { memory: 'allow' })
+      const key = identity.issueEgressKey({ userId: mia, label: 'Claude' }).key
       for (let i = 0; i < EGRESS_AUTH_FAILS_PER_MINUTE; i++) {
         expect((await post({ authorization: 'Bearer amx_wrong' })).status).toBe(401)
       }
       const res = await post({ authorization: 'Bearer amx_wrong' })
       expect(res.status).toBe(429)
       expect(res.headers.get('retry-after')).toBe('60')
+      expect((await post({})).status).toBe(429)
+      // 测试里所有请求都来自 127.0.0.1——正是「反向代理后面大家同一个地址」的情形。
+      // 别人把这个地址打到了限流,不该让真钥匙的主人也用不了。
+      expect((await post({ authorization: `Bearer ${key}` })).status).toBe(200)
     })
   })
 

@@ -22,8 +22,8 @@
  *
  * # 顺序:限量 → 读取 → 记录 → 交出
  *
- * 记录写不进去就不交内容(留不下记录就不放行)。被限流的调用每把钥匙每分钟最多记一行,
- * 否则一个打转的客户端能把记录刷满。
+ * 记录写不进去就不交内容(留不下记录就不放行)。每次调用至少扣一点每日额度,被拒绝的调用
+ * 限频记录——两条合起来,一把钥匙一天能留下的行数有上限,刷不满记录(见 `EGRESS_MIN_CALL_BYTES`)。
  */
 
 import { randomUUID } from 'node:crypto'
@@ -62,11 +62,22 @@ import { buildButlerMemoryNetProvider } from './personal-butler-memory-net.js'
 
 /** 每把钥匙每分钟最多几次工具调用。 */
 export const EGRESS_CALLS_PER_MINUTE = 30
-/** 每把钥匙每天(UTC 日)最多交出多少字节正文。 */
+/** 每把钥匙每天(UTC 日)的额度,按字节算。 */
 export const EGRESS_DAILY_BYTES = 256 * 1024
+/**
+ * 每次调用至少从额度里扣这么多,哪怕什么都没交出。
+ *
+ * 没有这个最小值时,额度只管「交出了多少」,不管「调用了多少次」:持钥匙的一方可以先读内容,
+ * 再发几万次什么都不返回的调用——每次一行记录——把记录刷到轮转,把自己读过什么的那几行挤掉。
+ * 有了它,一把钥匙一天最多留下 `EGRESS_DAILY_BYTES / EGRESS_MIN_CALL_BYTES`(一千出头)行
+ * 调用记录,之后的都是「额度用完」,而那种行是限频记的。
+ */
+export const EGRESS_MIN_CALL_BYTES = 256
+/** 「被限流」「额度用完」这类拒绝,每把钥匙每种每隔多久最多记一行。 */
+export const EGRESS_REFUSAL_LOG_INTERVAL_MS = 10 * 60_000
 export const EGRESS_QUERY_MAX_CHARS = 500
 /** `search_memory` 的 `stores` 认哪些名字。生活档案整体叫 `life`;按本的粒度只在规则里。 */
-export const EGRESS_STORES = ['memory', 'knowledge', 'task', 'dossier', 'session', 'life'] as const
+export const EGRESS_STORES = ['memory', 'knowledge', 'task', 'dossier', 'life'] as const
 
 export interface EgressCaller {
   userId: string
@@ -136,9 +147,9 @@ export class MemoryEgressService {
   private readonly registered = new Set<string>()
   /** 钥匙 → 最近一分钟内的调用时刻。重启清零(每分钟的限流不值得落盘)。 */
   private readonly calls = new Map<string, number[]>()
-  /** 钥匙 → 上次为「被限流」记一行的时刻。 */
-  private readonly limitedLoggedAt = new Map<string, number>()
-  /** 钥匙 → 当天已交出的字节。首次用到时从访问记录接回来。 */
+  /** 「钥匙 + 哪种拒绝」→ 上次为它记一行的时刻。 */
+  private readonly refusalLoggedAt = new Map<string, number>()
+  /** 钥匙 → 当天已用掉的额度。首次用到时从访问记录接回来。 */
   private readonly usage = new Map<string, { day: string; bytes: number }>()
 
   constructor(opts: MemoryEgressServiceOptions) {
@@ -171,7 +182,7 @@ export class MemoryEgressService {
    */
   async forgetKey(userId: string, credentialId: string): Promise<void> {
     this.calls.delete(credentialId)
-    this.limitedLoggedAt.delete(credentialId)
+    for (const kind of ['rate_limited', 'budget_exhausted']) this.refusalLoggedAt.delete(`${credentialId}\n${kind}`)
     this.usage.delete(credentialId)
     await this.store.updateState(userId, (state) => {
       const had =
@@ -276,13 +287,11 @@ export class MemoryEgressService {
     >,
   ): Promise<EgressResult> {
     const base = { key: caller.credentialId, label: caller.label, tool, ...logExtra }
-    const throttled = await this.throttle(caller, tool, logExtra)
-    if (throttled) return throttled
-    const used = await this.usedToday(caller)
-    if (used >= EGRESS_DAILY_BYTES) {
-      await this.store.appendLog(caller.userId, { ...base, sources: [], bytes: 0, outcome: 'budget_exhausted' })
-      return fail('budget_exhausted', 'daily byte budget for this key is used up; try again tomorrow (UTC)')
-    }
+    const refused = await this.admit(caller, tool, logExtra)
+    if (refused) return refused
+    // 过了限量的调用,不管结果如何都扣一次额度、记一行。
+    const record = (row: { sources: string[]; ids?: string[]; outcome: string }, bytes = 0): Promise<boolean> =>
+      this.store.appendLog(caller.userId, { ...base, ...row, bytes, cost: this.spend(caller.credentialId, bytes) })
 
     let outcome: Awaited<ReturnType<typeof work>>
     try {
@@ -294,28 +303,21 @@ export class MemoryEgressService {
       // 成员被隔离、或读取中途出错:都不交内容。日志里不放问题和记忆正文。
       const quiesced = err instanceof ButlerUserActivityError
       if (!quiesced) this.logger.warn('memory egress: read failed', { userId: caller.userId, tool, err: String(err) })
-      await this.store.appendLog(caller.userId, { ...base, sources: [], bytes: 0, outcome: 'unavailable' })
+      await record({ sources: [], outcome: 'unavailable' })
       return fail('unavailable', 'memory is unavailable right now; do not infer missing facts')
     }
 
     if (outcome === null) {
-      await this.store.appendLog(caller.userId, { ...base, sources: [], bytes: 0, outcome: 'unavailable' })
+      await record({ sources: [], outcome: 'unavailable' })
       return fail('unavailable', 'memory is unavailable right now; do not infer missing facts')
     }
     if ('notFound' in outcome) {
-      await this.store.appendLog(caller.userId, { ...base, sources: outcome.sources, ids: outcome.ids, bytes: 0, outcome: 'not_found' })
+      await record({ sources: outcome.sources, ids: outcome.ids, outcome: 'not_found' })
       return fail('not_found', 'source changed, deleted or inaccessible; search again')
     }
     const bytes = outcome.bytes ?? 0
-    const logged = await this.store.appendLog(caller.userId, {
-      ...base,
-      sources: outcome.sources,
-      ids: outcome.ids,
-      bytes,
-      outcome: 'ok',
-    })
+    const logged = await record({ sources: outcome.sources, ids: outcome.ids, outcome: 'ok' }, bytes)
     if (!logged) return fail('audit_failed', 'the access log could not be written, so nothing was returned')
-    this.addUsage(caller.credentialId, bytes)
     return { ok: true, payload: outcome.payload, bytes }
   }
 
@@ -410,17 +412,19 @@ export class MemoryEgressService {
     this.registered.add(userId)
   }
 
-  /** 记一次调用;超出每分钟上限时返回还要等几秒,否则 `null`。 */
   /**
-   * 每分钟次数的闸,三个工具共用一个额度。超了返回要交给对方的结果,没超返回 `null`。
-   * 被限流的调用每把钥匙每分钟只记一行——每次都记,一个打转的客户端就能把访问记录刷满。
+   * 两道限量,三个工具共用:每分钟的次数,和每天的额度。过不了返回要交给对方的结果,过了返回
+   * `null`——之后调用方必须 {@link spend} 一次并记一行。
+   *
+   * 被拒绝的调用不是每次都记:每把钥匙每种拒绝隔一段时间才记一行。每次都记的话,一个打转的
+   * 客户端(或者一个想把自己读过什么的记录挤掉的人)就能把访问记录刷到轮转。
    */
-  async throttle(caller: EgressCaller, tool: string, logExtra: { query?: string } = {}): Promise<EgressResult | null> {
-    const limited = this.takeCall(caller.credentialId)
-    if (limited === null) return null
-    const last = this.limitedLoggedAt.get(caller.credentialId) ?? -Infinity
-    if (this.now() - last >= 60_000) {
-      this.limitedLoggedAt.set(caller.credentialId, this.now())
+  async admit(caller: EgressCaller, tool: string, logExtra: { query?: string } = {}): Promise<EgressResult | null> {
+    const refuse = async (outcome: 'rate_limited' | 'budget_exhausted'): Promise<void> => {
+      const slot = `${caller.credentialId}\n${outcome}`
+      const last = this.refusalLoggedAt.get(slot) ?? -Infinity
+      if (this.now() - last < EGRESS_REFUSAL_LOG_INTERVAL_MS) return
+      this.refusalLoggedAt.set(slot, this.now())
       await this.store.appendLog(caller.userId, {
         key: caller.credentialId,
         label: caller.label,
@@ -428,12 +432,31 @@ export class MemoryEgressService {
         ...logExtra,
         sources: [],
         bytes: 0,
-        outcome: 'rate_limited',
+        outcome,
       })
     }
-    return fail('rate_limited', `rate limit: at most ${EGRESS_CALLS_PER_MINUTE} calls per minute`, limited)
+    const limited = this.takeCall(caller.credentialId)
+    if (limited !== null) {
+      await refuse('rate_limited')
+      return fail('rate_limited', `rate limit: at most ${EGRESS_CALLS_PER_MINUTE} calls per minute`, limited)
+    }
+    if ((await this.usedToday(caller)) >= EGRESS_DAILY_BYTES) {
+      await refuse('budget_exhausted')
+      return fail('budget_exhausted', 'daily budget for this key is used up; try again tomorrow (UTC)')
+    }
+    return null
   }
 
+  /** 从钥匙当天的额度里扣一次调用,返回扣了多少(交出的字节数,不足最小值按最小值)。 */
+  spend(credentialId: string, bytes: number): number {
+    const cost = Math.max(bytes, EGRESS_MIN_CALL_BYTES)
+    const day = this.day()
+    const held = this.usage.get(credentialId)
+    this.usage.set(credentialId, { day, bytes: (held && held.day === day ? held.bytes : 0) + cost })
+    return cost
+  }
+
+  /** 记一次调用;超出每分钟上限时返回还要等几秒,否则 `null`。 */
   private takeCall(key: string): number | null {
     const now = this.now()
     const recent = (this.calls.get(key) ?? []).filter((t) => now - t < 60_000)
@@ -454,14 +477,8 @@ export class MemoryEgressService {
     const day = this.day()
     const held = this.usage.get(caller.credentialId)
     if (held && held.day === day) return held.bytes
-    const bytes = await this.store.bytesOn(caller.userId, caller.credentialId, day)
+    const bytes = await this.store.spentOn(caller.userId, caller.credentialId, day)
     this.usage.set(caller.credentialId, { day, bytes })
     return bytes
-  }
-
-  private addUsage(key: string, bytes: number): void {
-    const day = this.day()
-    const held = this.usage.get(key)
-    this.usage.set(key, { day, bytes: (held && held.day === day ? held.bytes : 0) + bytes })
   }
 }
