@@ -15,7 +15,7 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import type { Logger } from '@gotong/core'
 import { buildTurnCapture, consolidateTiered, promoteCluster } from '@gotong/personal-memory'
@@ -353,10 +353,55 @@ describe('MemoryEgressService', () => {
       saved = true
       await Promise.all(reads)
       expect(finished[0]).toEqual({ afterSave: false, code: 'ok' })
-      // 保存那一刻正在进行的那一次可能还会交出,之后开始的都不会。
       const after = finished.filter((f) => f.afterSave)
       expect(after.length).toBeGreaterThan(5)
-      expect(after.filter((f) => f.code === 'ok').length).toBeLessThanOrEqual(1)
+      expect(after.filter((f) => f.code === 'ok')).toEqual([])
+    })
+
+    it('内容已经读出来、还在等着写记录时成员改成拒绝:也不交出,记录如实写成没给', async () => {
+      await seed('alice')
+      await allow('alice', { memory: 'allow', knowledge: 'allow' })
+      let waiting = 0
+      class CountingStore extends EgressStore {
+        override appendLog(...args: Parameters<EgressStore['appendLog']>): Promise<boolean> {
+          waiting++
+          return super.appendLog(...args)
+        }
+      }
+      const store = new CountingStore({ rootDir: egressRoot, logger: silentLogger, now })
+      svc = new MemoryEgressService({ memoryRoot, userActivity: activity, logger: silentLogger, now, store })
+      const query = '咖啡机出水慢 租金'
+      const found = hits(await svc.search(alice, { query }))
+      const memory = found.find((h) => h.store === 'memory')!
+      const knowledge = found.find((h) => h.store === 'knowledge')!
+
+      // 占住写记录和存规则共用的那条队,再让「拒绝」排在三次读取的记录前面。
+      let release!: () => void
+      const held = store.updateState('alice', async () => {
+        await new Promise<void>((resolve) => { release = resolve })
+        return { write: false, result: undefined }
+      })
+      const saved = allow('alice', { memory: 'deny', knowledge: 'allow' })
+      waiting = 0
+      const calls = [
+        svc.read(alice, { id: memory.id, revision: memory.revision }),
+        svc.search(alice, { query }),
+        svc.read(alice, { id: knowledge.id, revision: knowledge.revision }),
+      ]
+      // 三次都已经读完内容,只差写记录。
+      await vi.waitFor(() => expect(waiting).toBe(3), { timeout: 10_000 })
+      release()
+      await Promise.all([held, saved])
+      const [readMemory, search, readKnowledge] = await Promise.all(calls)
+      expect(readMemory).toMatchObject({ ok: false, code: 'not_found' })
+      expect(search).toMatchObject({ ok: false, code: 'not_found' })
+      // 没被收回的来源照常交出。
+      expect(readKnowledge).toMatchObject({ ok: true })
+      expect(log().slice(-3).map((r) => [r.tool, r.outcome, r.bytes > 0])).toEqual([
+        ['read_memory', 'not_found', false],
+        ['search_memory', 'not_found', false],
+        ['read_memory', 'ok', true],
+      ])
     })
 
     it('逐轮对话记录不影响别的命中:与记忆里根本没有它们时逐条相同', async () => {

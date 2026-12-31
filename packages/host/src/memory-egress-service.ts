@@ -340,14 +340,24 @@ export class MemoryEgressService {
       await record({ sources: [], outcome: 'unavailable' })
       return fail('unavailable', 'memory is unavailable right now; do not infer missing facts')
     }
+    const gone = (): EgressResult => fail('not_found', 'source changed, deleted or inaccessible; search again')
     if ('notFound' in outcome) {
       await record({ sources: outcome.sources, ids: outcome.ids, outcome: 'not_found' })
-      return fail('not_found', 'source changed, deleted or inaccessible; search again')
+      return gone()
     }
+    const { sources, ids } = outcome
     const bytes = outcome.bytes ?? 0
-    const logged = await record({ sources: outcome.sources, ids: outcome.ids, outcome: 'ok' }, bytes)
+    const cost = this.spend(caller.credentialId, bytes)
+    // 内容已经读出来了,但写记录要和「保存规则」排同一条队:机器忙时,几次读完的都可能等在保存
+    // 后面。所以写记录的那一刻再核对一次——规则存完之后,一次都不再交出。
+    let revoked = false
+    const logged = await this.store.appendLog(caller.userId, async () => {
+      const { searchable } = await this.scope(caller)
+      revoked = sources.some((s) => !searchable.has(s))
+      return { ...base, sources, ids, cost, ...(revoked ? { outcome: 'not_found', bytes: 0 } : { outcome: 'ok', bytes }) }
+    })
     if (!logged) return fail('audit_failed', 'the access log could not be written, so nothing was returned')
-    return { ok: true, payload: outcome.payload, bytes }
+    return revoked ? gone() : { ok: true, payload: outcome.payload, bytes }
   }
 
   /** 用过滤后的范围建一个一次性的工具集,调一次。返回工具的正文;读不到返回 `null`。 */

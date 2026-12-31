@@ -288,10 +288,18 @@ export class EgressStore {
 
   /**
    * 追加一行访问记录。**返回写没写成**——出口据此决定交不交内容(留不下记录就不放行)。
+   *
+   * `entry` 可以是一个函数,轮到这一行时才调:它和 {@link savePolicy} 排在同一条链上,所以在里面
+   * 读到的规则就是此刻的规则,要么保存还没开始、要么已经存完。它抛出按没写成算。**里面不能再调
+   * 本 store 排队的方法**(`readPolicy` / `readState` 不排队,可以)。
    */
-  async appendLog(userId: string, row: Omit<EgressLogRow, 'at'>): Promise<boolean> {
+  async appendLog(
+    userId: string,
+    entry: Omit<EgressLogRow, 'at'> | (() => Promise<Omit<EgressLogRow, 'at'>>),
+  ): Promise<boolean> {
     return this.serial(userId, async () => {
       try {
+        const row = typeof entry === 'function' ? await entry() : entry
         const dir = this.dir(userId)
         await mkdir(dir, { recursive: true, mode: 0o700 })
         const file = join(dir, 'access.jsonl')
