@@ -249,6 +249,13 @@ describe('larkToImMessage', () => {
     expect(unknown!.chatKind).toBeUndefined()
   })
 
+  it("a file message's text is the file name, not something the sender said", () => {
+    const im = larkToImMessage(makeEvent({ message: { message_type: 'file', content: JSON.stringify({ file_key: 'f1', file_name: '欠款 43210.pdf' }) } }))!
+    expect(im.text).toBe('欠款 43210.pdf')
+    expect(im.derivedText).toBe(true)
+    expect(larkToImMessage(makeEvent({}))!.derivedText).toBeUndefined()
+  })
+
   it('strips bot mentions when configured (default)', () => {
     const im = larkToImMessage(
       makeEvent({

@@ -461,9 +461,11 @@ export class LarkBridge implements ImBridge {
       const bytes = await this.client.downloadResource(messageId, parsed.key, 'file')
       const text = await this.transcriber(bytes)
       msg.text = text ?? VOICE_TRANSCRIBE_FAILED
+      if (text === null) msg.derivedText = true
     } catch (err) {
       this.onError(err)
       msg.text = VOICE_TRANSCRIBE_FAILED
+      msg.derivedText = true
     }
   }
 
@@ -500,6 +502,7 @@ export class LarkBridge implements ImBridge {
     }
     // Image messages have empty text in practice; keep any text defensively.
     msg.text = msg.text.length > 0 ? `${msg.text}\n${rendered}` : rendered
+    msg.derivedText = true
   }
 
   private recordDelivered(messageId: unknown): boolean {

@@ -262,7 +262,7 @@ async function main(): Promise<void> {
     maxToolRounds: 4,
   })
 
-  const t: Task = { id: 'demo-t1', from: 'user:alice', strategy: { kind: 'explicit', to: 'butler' }, payload: '搬家的事推进一下。', createdAt: 1 }
+  const t: Task = { id: 'demo-t1', from: 'user:alice', strategy: { kind: 'explicit', to: 'butler' }, payload: '搬家的事推进一下。', userUtterance: true, createdAt: 1 }
   let parked: { state: unknown } | undefined
   try {
     await agent.onTask(t)

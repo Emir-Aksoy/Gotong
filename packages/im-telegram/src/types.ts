@@ -49,6 +49,11 @@ export interface TelegramMessage {
   audio?: TelegramAudio
   /** Anything else uploaded: PDFs, zips, code, … */
   document?: TelegramDocument
+  /** Present on forwarded messages (Bot API 7.0+ / earlier): the text is someone else's. */
+  forward_origin?: unknown
+  forward_date?: number
+  /** Sent through an inline bot: that bot wrote the text, the sender only picked it. */
+  via_bot?: TelegramUser
   /** Reply-to context — not currently consumed, but typed for future. */
   reply_to_message?: TelegramMessage
 }

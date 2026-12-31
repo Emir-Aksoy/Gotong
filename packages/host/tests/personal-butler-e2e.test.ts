@@ -261,6 +261,7 @@ describe('personal-butler-e2e — §七 acceptance gate (4 claims)', () => {
       from: `user:${userId}`,
       strategy: { kind: 'explicit', to: butlerId },
       payload: prompt,
+      userUtterance: true,
       origin: { orgId: 'local', userId },
     })
   }

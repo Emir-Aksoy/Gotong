@@ -1395,6 +1395,19 @@ describe('POST /api/me/agents/:id/chat — member quick-chat (②TC-ME)', () => 
     expect(stub.received.length).toBe(0)
   })
 
+  it("marks the prompt as the member's own words only for a signed-in browser, not for an API key", async () => {
+    const { key } = b.identity.issueApiKey({ userId: b.memberUserId, label: 'script' })
+    const viaKey = await fetch(`${b.baseUrl}/api/me/agents/${OWNED_AGENT_ID}/chat`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', authorization: `Bearer ${key}` },
+      // The body cannot claim it either.
+      body: JSON.stringify({ prompt: 'composed by a program', userUtterance: true }),
+    })
+    expect(viaKey.status).toBe(200)
+    expect((await post(OWNED_AGENT_ID, { prompt: 'typed by me' })).status).toBe(200)
+    expect(stub.received.map((t) => t.userUtterance)).toEqual([undefined, true])
+  })
+
   it('dispatches to the owned agent and echoes { ok, result } with the per-user origin', async () => {
     const r = await post(OWNED_AGENT_ID, { prompt: 'summarise my day' })
     expect(r.status).toBe(200)

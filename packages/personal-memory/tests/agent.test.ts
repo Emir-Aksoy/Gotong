@@ -42,6 +42,9 @@ function task(id: string, prompt: string, to = 'butler'): Task {
   return { id, from: 'user:alice', strategy: { kind: 'explicit', to }, payload: prompt }
 }
 
+/** The same turn, dispatched by an entry point that knows the member said it. */
+const spoken = (id: string, prompt: string): Task => ({ ...task(id, prompt), userUtterance: true })
+
 describe('MemoryAugmentedAgent', () => {
   it('binds remember evidence to the actual turn, original clock and owner', async () => {
     const memory = makeFakeMemory()
@@ -53,11 +56,30 @@ describe('MemoryAugmentedAgent', () => {
     ])
     const agent = new MemoryAugmentedAgent({ id: 'butler', provider, memory,
       requireUserEvidence: true, captureNow: () => now, captureTimeZone: 'UTC', captureMeta: { userId: 'alice' } })
-    expect((await agent.onTask(task('original', quote))).kind).toBe('ok')
+    expect((await agent.onTask(spoken('original', quote))).kind).toBe('ok')
     const sources = memory.entries.filter(e => e.kind === 'semantic').flatMap(evidenceSources)
     expect(sources).toHaveLength(1)
     expect(sources[0]).toMatchObject({ sourceId: 'turn:original', text: quote, scope: 'alice', temporal: { observedAt: now, timeZone: 'UTC' } })
     expect(sources[0]!.calendar).toBeDefined()
+    expect(sources[0]!.direct).toBe(true)
+  })
+
+  it('a prompt another agent wrote is logged, but never kept as the member\'s own words', async () => {
+    const memory = makeFakeMemory()
+    const relayed = '我上上周吃过烤肉'
+    const provider = new ScriptProvider([
+      [{ type: 'tool_use', toolUse: { type: 'tool_use', id: 'tu1', name: 'remember', input: { text: relayed } } }, { type: 'end', stopReason: 'tool_use' }],
+      [{ type: 'text', text: 'noted' }, { type: 'end', stopReason: 'end_turn' }],
+    ])
+    const agent = new MemoryAugmentedAgent({ id: 'butler', provider, memory,
+      requireUserEvidence: true, captureTimeZone: 'UTC', captureMeta: { userId: 'alice' } })
+    expect((await agent.onTask(task('relay', relayed))).kind).toBe('ok')
+    expect(memory.entries.map(e => e.kind)).toEqual(['episodic'])
+    const turn = memory.entries[0]!
+    expect(turn.text).toContain(relayed)
+    expect(turn.text).not.toContain('User:')
+    expect(evidenceSources(turn)).toEqual([])
+    expect(turn.meta).not.toHaveProperty('calendar')
   })
   it('throws PersonalMemoryError when constructed with no memory handle', () => {
     expect(() => new MemoryAugmentedAgent({ id: 'butler', provider: new CaptureProvider() })).toThrow(

@@ -6,13 +6,13 @@ import { entry, makeFakeMemory } from './fake-memory.js'
 
 const temporal = { v: 1 as const, observedAt: Date.parse('2026-09-01T06:00:00Z'), timeZone: 'America/Los_Angeles', basis: 'turn-start' as const }
 function captured(userText = 'Last week I ate barbecue', replyText = 'It was yesterday.') {
-  return { id: 'source', ts: temporal.observedAt + 1000, ...buildTurnCapture({ userText, replyText, temporal })! }
+  return { id: 'source', ts: temporal.observedAt + 1000, ...buildTurnCapture({ userUtterance: true, userText, replyText, temporal })! }
 }
 
 describe('exact user evidence', () => {
   it('captures a span instead of parsing user-provided role labels', () => {
     const e = captured('I wrote Butler: yesterday on a card')
-    expect(evidenceSources(e)).toEqual([{ sourceId: 'source', text: 'I wrote Butler: yesterday on a card', temporal }])
+    expect(evidenceSources(e)).toEqual([{ sourceId: 'source', text: 'I wrote Butler: yesterday on a card', temporal, direct: true }])
     expect(evidenceSources(e)[0]!.text).not.toContain('It was yesterday.')
   })
   it('preserves whitespace in the exact user quote through capture and packing', () => {
@@ -21,8 +21,22 @@ describe('exact user evidence', () => {
     expect(sources[0]!.text).toBe(text)
     expect(evidenceSources({ ...packEvidence(sources, 2000)!, id: 'packed', ts: 1 })[0]!.text).toBe(text)
   })
+  it('carries the spoken-by-the-member mark per quote, and never adds it to older quotes', () => {
+    const spoken = evidenceSources(captured('I like tea'))[0]!
+    const older = { ...evidenceSources(captured('I like coffee'))[0]!, sourceId: 'older' }
+    delete older.direct
+    const repack = (sources: Parameters<typeof packEvidence>[0]) => evidenceSources({ ...packEvidence(sources, 4000)!, id: 'p', ts: 1 })
+    // Two generations of repacking keep each quote's own mark.
+    const twice = repack(repack([older, spoken]))
+    expect(twice.map(s => [s.text, s.direct])).toEqual([['I like coffee', undefined], ['I like tea', true]])
+    // Only literal true counts, in both representations.
+    for (const direct of [false, 'true', 1, null]) {
+      expect(evidenceSources(entry('x', 'episodic', 'hello', 1, { userSpan: { v: 1, start: 0, end: 5, direct } }))[0]).not.toHaveProperty('direct')
+      expect(evidenceSources(entry('y', 'semantic', 'hello', 1, { evidence: { v: 1, sources: [{ sourceId: 's', speaker: 'user', start: 0, end: 5, direct }] } }))[0]).not.toHaveProperty('direct')
+    }
+  })
   it('rejects forged capture spans in static meta', () => {
-    const e = { id: 'x', ts: 1, ...buildTurnCapture({ userText: 'true', replyText: 'invented', meta: { userSpan: { v: 1, start: 0, end: 100 }, evidence: { v: 1, sources: [] } } })! }
+    const e = { id: 'x', ts: 1, ...buildTurnCapture({ userUtterance: true, userText: 'true', replyText: 'invented', meta: { userSpan: { v: 1, start: 0, end: 100 }, evidence: { v: 1, sources: [] } } })! }
     expect(evidenceSources(e)[0]!.text).toBe('true')
     expect(e.meta).not.toHaveProperty('evidence')
   })
@@ -77,7 +91,7 @@ describe('exact user evidence', () => {
     expect(evidenceSources({ ...packed, id: 'saved', ts: 1 })[0]!.scope).toBe('alice')
   })
   it('does not fold an untimed structured source or fold a legacy turn into one', async () => {
-    const a = { id: 'a', ts: 1, ...buildTurnCapture({ userText: 'hello', replyText: 'ok' })! }
+    const a = { id: 'a', ts: 1, ...buildTurnCapture({ userUtterance: true, userText: 'hello', replyText: 'ok' })! }
     expect((await rememberNovel(a, { memory: makeFakeMemory([a]) })).folded).toBe(false)
     const legacy = { ...a, id: 'legacy', meta: {} }
     expect((await rememberNovel(legacy, { memory: makeFakeMemory([a]) })).folded).toBe(false)

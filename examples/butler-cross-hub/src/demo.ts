@@ -262,6 +262,7 @@ async function main(): Promise<void> {
     from: `user:${USER}`,
     strategy: { kind: 'explicit', to: 'butler:me' },
     payload: prompt,
+    userUtterance: true,
     origin: { orgId: 'local', userId: USER },
     createdAt: 1,
   })

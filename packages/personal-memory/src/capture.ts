@@ -36,6 +36,13 @@ export const DEFAULT_CAPTURE_MAX_CHARS = 2_000
 export interface TurnCaptureInput {
   /** The user-facing prompt for this turn. */
   userText: string
+  /**
+   * `userText` is the member's own words (`Task.userUtterance`). Only then does
+   * the entry carry a `userSpan`, which is what lets it become a durable "user
+   * quote" later. Default false: a prompt some program or another agent wrote
+   * is still logged, but never as something the member said.
+   */
+  userUtterance?: boolean
   /** The butler's final reply text for this turn. */
   replyText: string
   /** Originating task id (stored in meta for traceability). */
@@ -60,7 +67,8 @@ export function buildTurnCapture(input: TurnCaptureInput): NewMemoryEntry | null
   const max = clampMax(input.maxChars)
   // User evidence must retain layout too: collapsing lines can change a dated list's meaning.
   const userText = input.userText.trim() ? input.userText : ''
-  const { text, userLength } = renderTurn(userText, collapse(input.replyText), max)
+  const direct = input.userUtterance === true
+  const { text, userLength } = renderTurn(direct ? USER_LABEL : PROMPT_LABEL, userText, collapse(input.replyText), max)
   if (text.length === 0) return null
   const meta: Record<string, unknown> = { turn: true, ...(input.meta ?? {}) }
   // Static/custom metadata cannot supply the clock, especially on resume.
@@ -68,11 +76,13 @@ export function buildTurnCapture(input: TurnCaptureInput): NewMemoryEntry | null
   delete meta.userSpan
   delete meta.evidence
   delete meta.calendar
-  if (userLength > 0) meta.userSpan = { v: 1, start: 6, end: 6 + userLength,
+  // `direct` tells these spans from ones written before `Task.userUtterance` existed,
+  // when any prompt — including one another agent composed — was recorded as a quote.
+  if (direct && userLength > 0) meta.userSpan = { v: 1, start: USER_LABEL.length, end: USER_LABEL.length + userLength, direct: true,
     ...(userLength < userText.length ? { complete: false } : {}) }
   const temporal = temporalOf({ meta: { temporal: input.temporal } })
   if (temporal) meta.temporal = temporal
-  const calendar = userLength === userText.length ? captureCalendar(userText, temporal) : undefined
+  const calendar = direct && userLength === userText.length ? captureCalendar(userText, temporal) : undefined
   if (calendar) meta.calendar = calendar
   if (input.taskId !== undefined) meta.taskId = input.taskId
   if (input.from !== undefined) meta.from = input.from
@@ -149,14 +159,18 @@ function lastUserMessageText(messages: unknown[]): string {
   return ''
 }
 
-function renderTurn(user: string, reply: string, max: number): { text: string; userLength: number } {
+const USER_LABEL = 'User: '
+/** Recall shows this text to the model, so it must not read as something the member said. */
+const PROMPT_LABEL = "Prompt (not the user's words): "
+
+function renderTurn(label: string, user: string, reply: string, max: number): { text: string; userLength: number } {
   // Split the budget so a giant prompt can't crowd out the reply (and vice
   // versa). Each side keeps roughly half; tiny entries stay whole.
   const half = Math.max(1, Math.floor(max / 2))
   const parts: string[] = []
   const u = truncate(user, half)
   const r = truncate(reply, half)
-  if (u.length > 0) parts.push(`User: ${u}`)
+  if (u.length > 0) parts.push(`${label}${u}`)
   if (r.length > 0) parts.push(`Butler: ${r}`)
   return { text: parts.join('\n'), userLength: u.length }
 }

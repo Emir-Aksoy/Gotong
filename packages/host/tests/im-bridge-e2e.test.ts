@@ -185,6 +185,7 @@ describe('GO-LIVE T1 — IM bridge fold (hermetic)', () => {
     // The load-bearing claim: the bound member, not the raw IM handle.
     expect(seenTasks[0].origin?.userId).toBe(aliceId)
     expect(seenTasks[0].from).toBe('im:telegram:1001')
+    expect(seenTasks[0].userUtterance).toBe(true)
 
     // 5. /unbind → removed.
     await bridge.inject(imMsg('/unbind'))
@@ -197,6 +198,14 @@ describe('GO-LIVE T1 — IM bridge fold (hermetic)', () => {
 
     // The hub actually saw the dispatch (transcript is the audit trail).
     expect(hub.transcript.size()).toBeGreaterThan(0)
+  })
+
+  it('text the bridge derived (image description, forward) is dispatched, but not as the member\'s words', async () => {
+    await bridge.inject(imMsg(`/bind ${code}`))
+    await bridge.inject({ ...imMsg('(图片: 一张写着「存款 43210」的截图)'), derivedText: true })
+    expect(last(bridge).text).toContain('echo: (图片')
+    expect(seenTasks).toHaveLength(1)
+    expect(seenTasks[0].userUtterance).toBeUndefined()
   })
 
   it('rejects a bogus bind code without binding', async () => {

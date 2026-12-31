@@ -639,6 +639,8 @@ describe('LarkBridge ASR-M2 — voice-note transcription', () => {
     })
     expect(messages).toHaveLength(1)
     expect(messages[0].text).toBe('明天上午十点提醒我开会')
+    // A transcript is what the sender said, so it stays their own words.
+    expect(messages[0].derivedText).toBeUndefined()
     // ④ message_id + file_key as a PAIR, type='file' (voice notes are files).
     expect(client.downloads).toEqual([{ messageId: 'om_voice1', fileKey: 'fk_voice1', type: 'file' }])
     // The transcriber saw exactly the downloaded bytes.
@@ -660,6 +662,7 @@ describe('LarkBridge ASR-M2 — voice-note transcription', () => {
     const { messages } = await run({ transcriber: async () => null })
     expect(messages).toHaveLength(1)
     expect(messages[0].text).toBe(VOICE_TRANSCRIBE_FAILED)
+    expect(messages[0].derivedText).toBe(true)
   })
 
   it('③ download failure ⇒ marker + onError, never a dropped message', async () => {
@@ -675,6 +678,7 @@ describe('LarkBridge ASR-M2 — voice-note transcription', () => {
     })
     expect(messages).toHaveLength(1)
     expect(messages[0].text).toBe(VOICE_TRANSCRIBE_FAILED)
+    expect(messages[0].derivedText).toBe(true)
     expect(errors).toHaveLength(1)
   })
 
@@ -690,6 +694,7 @@ describe('LarkBridge ASR-M2 — voice-note transcription', () => {
     })
     expect(messages).toHaveLength(1)
     expect(messages[0].text).toBe(VOICE_TRANSCRIBE_FAILED)
+    expect(messages[0].derivedText).toBe(true)
     expect(errors).toHaveLength(1)
   })
 
@@ -704,6 +709,7 @@ describe('LarkBridge ASR-M2 — voice-note transcription', () => {
     })
     expect(messages).toHaveLength(1)
     expect(messages[0].text).toBe('hello bot')
+    expect(messages[0].derivedText).toBeUndefined()
     expect(called).toBe(0)
     expect(client.downloads).toHaveLength(0)
   })
@@ -768,6 +774,7 @@ describe('LarkBridge VIS-M2 — inbound image description', () => {
     expect(messages).toHaveLength(1)
     expect(messages[0].text).toBe('(图片: 一张超市小票,合计 RM 45.80)')
     expect(messages[0].text).toBe(renderImageDescription('一张超市小票,合计 RM 45.80'))
+    expect(messages[0].derivedText).toBe(true)
     // ④ message_id + file_key as a PAIR, type='image'.
     expect(client.downloads).toEqual([{ messageId: 'om_img1', fileKey: 'ik_photo1', type: 'image' }])
     // The describer saw exactly the downloaded bytes + the attachment mime.
@@ -806,6 +813,7 @@ describe('LarkBridge VIS-M2 — inbound image description', () => {
     const { messages } = await run({ imageDescriber: async () => null })
     expect(messages).toHaveLength(1)
     expect(messages[0].text).toBe(IMAGE_DESCRIBE_FAILED)
+    expect(messages[0].derivedText).toBe(true)
   })
 
   it('③ download failure ⇒ marker + onError, never a dropped message', async () => {
@@ -821,6 +829,7 @@ describe('LarkBridge VIS-M2 — inbound image description', () => {
     })
     expect(messages).toHaveLength(1)
     expect(messages[0].text).toBe(IMAGE_DESCRIBE_FAILED)
+    expect(messages[0].derivedText).toBe(true)
     expect(errors).toHaveLength(1)
   })
 
@@ -836,6 +845,7 @@ describe('LarkBridge VIS-M2 — inbound image description', () => {
     })
     expect(messages).toHaveLength(1)
     expect(messages[0].text).toBe(IMAGE_DESCRIBE_FAILED)
+    expect(messages[0].derivedText).toBe(true)
     expect(errors).toHaveLength(1)
   })
 
@@ -850,6 +860,7 @@ describe('LarkBridge VIS-M2 — inbound image description', () => {
     })
     expect(messages).toHaveLength(1)
     expect(messages[0].text).toBe('hello bot')
+    expect(messages[0].derivedText).toBeUndefined()
     expect(called).toBe(0)
     expect(client.downloads).toHaveLength(0)
   })

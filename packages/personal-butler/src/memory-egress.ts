@@ -18,7 +18,7 @@
  * 给({@link egressScope} 的 `open`),这里不管时间。
  */
 
-import { deriveEdges, evidenceSources } from '@gotong/personal-memory'
+import { deriveEdges, evidenceSources, packEvidence } from '@gotong/personal-memory'
 import type { MemoryEntry } from '@gotong/services-sdk'
 import { LIFE_SEARCH_STORE, type LifeSearchNode } from './life-search.js'
 import { LIFE_DOMAIN_TEMPLATES } from './life-templates.js'
@@ -166,24 +166,32 @@ export function scopeMemoryNet(net: MemoryNet, searchable: ReadonlySet<string>):
 }
 
 /**
- * 「记忆」这个来源里,哪些条目可以交出去:只有**整段都是成员原话**的长期记忆。
+ * 「记忆」这个来源里,一条记忆能交出去的部分:只有**成员直接说的原话**。没有可交的就是 `null`。
  *
- * 要同时满足三条:
+ * 整条要先过三关,任何一关不过都整条不给:
  *   - `kind` 是 `semantic`。按时间记下的逐轮对话(`episodic`)不给:那里面阿同的回复也逐字记着,
  *     交出去就等于交出对话记录,还是敏感档案的旁路(阿同照着财务档案答出来的那一轮就在里面)。
  *     写成「只认 semantic」,以后多出别的种类也默认不给。
  *   - 带证据封装(`meta.evidence`,整理和 `remember` 写长期记忆时由 `packEvidence` 产生)。
- *     没有封装的 `semantic` 是证据保全上线(2026-09)之前整理的旧条目,正文可能是模型写的摘要,
- *     也可能直接拼着「用户 / 阿同」两边的话,分不出来,所以一律不给。
- *   - 封装里的原话拼起来恰好是整段正文。正文里多出封装没认领的字,就不是纯粹的成员原话。
+ *     没有封装的 `semantic` 是更早整理的旧条目,正文可能是模型写的摘要,也可能直接拼着
+ *     「用户 / 阿同」两边的话,分不出来。
+ *   - 封装里的原话拼起来恰好是整段正文。正文里多出封装没认领的字,这条就不可信。
+ *
+ * 然后**逐句**挑:只留带 `direct` 的,即那一轮确实是成员在聊天窗里直接说的(`Task.userUtterance`)。
+ * 没有标记的是更早的句子:那时阿同转派给别的助手的话也会被记成「成员原话」,里面可能有财务档案的
+ * 内容,事后分不出来。逐句而不是整条判,是因为整理会把新话并进含旧句子的同一条——整条判的话,
+ * 只要档案里还留着一句旧的,成员之后说的都跟着出不去。
  *
  * 管不到的:原话里有成员主动聊起的财务和心境。这一层按档案分不开,只能在面板和文档里如实说。
  */
-export function egressMemoryEntryAllowed(entry: MemoryEntry): boolean {
-  if (entry.kind !== 'semantic' || entry.meta?.turn === true) return false
-  if (!Object.hasOwn(entry.meta ?? {}, 'evidence')) return false
+export function egressMemoryEntry(entry: MemoryEntry): MemoryEntry | null {
+  if (entry.kind !== 'semantic' || entry.meta?.turn === true) return null
+  if (!Object.hasOwn(entry.meta ?? {}, 'evidence')) return null
   const quotes = evidenceSources(entry)
-  return quotes.length > 0 && quotes.map((q) => q.text).join('\n') === entry.text
+  if (quotes.length === 0 || quotes.map((q) => q.text).join('\n') !== entry.text) return null
+  // 重新打包而不是只截正文:证据里的位置要跟着新正文走,否则下游按旧位置去切会切出别的字。
+  const packed = packEvidence(quotes.filter((q) => q.direct === true), Number.MAX_SAFE_INTEGER, entry.meta)
+  return packed ? { ...entry, ...packed } : null
 }
 
 /** 范围里放行了哪几本生活档案(档案 id,不带前缀)。列举档案时只读这几本。 */

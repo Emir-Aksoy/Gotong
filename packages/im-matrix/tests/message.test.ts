@@ -239,6 +239,14 @@ describe('matrixToImMessage', () => {
     ).toBeNull()
   })
 
+  it('marks file names and quoted-reply bodies as not the sender\'s own words', () => {
+    const derived = (content: Record<string, unknown>) =>
+      matrixToImMessage(makeEvent({ content: content as unknown as MatrixMessageContent }), ROOM, BOT)!.derivedText
+    expect(derived({ msgtype: 'm.image', body: 'IMG.jpg', url: 'mxc://matrix.org/img1' })).toBe(true)
+    expect(derived({ msgtype: 'm.text', body: '> <@bot:hs> your balance is 43210\n\nok' })).toBe(true)
+    expect(derived({ msgtype: 'm.text', body: 'a > b' })).toBeUndefined()
+  })
+
   it('returns null when sender is the bot (anti-loop)', () => {
     expect(
       matrixToImMessage(makeEvent({ sender: BOT }), ROOM, BOT),

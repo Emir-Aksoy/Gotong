@@ -34,7 +34,7 @@ import {
   EGRESS_LIFE_PREFIX,
   EGRESS_NET_SOURCES,
   MemoryAccessToolset,
-  egressMemoryEntryAllowed,
+  egressMemoryEntry,
   egressScope,
   enumerateLifeSearchNodes,
   openKnowledgeLibrary,
@@ -441,10 +441,10 @@ export class MemoryEgressService {
     const has = (s: string): boolean => (stores as readonly string[]).includes(s)
     provider = buildButlerMemoryNetProvider({
       userId,
-      // 记忆放行时只交整段都是成员原话的长期记忆,其余在建网之前就滤掉(见 `egressMemoryEntryAllowed`)。
+      // 记忆放行时只交长期记忆里成员直接说的原话,其余在建网之前就滤掉(见 `egressMemoryEntry`)。
       // 不放行时交一个空的条目来源:屏障照查(成员被隔离时仍然拒绝),但不读记忆文件。
       recallIndex: {
-        allEntries: async () => (has('memory') ? (await stack.index.allEntries()).filter(egressMemoryEntryAllowed) : []),
+        allEntries: async () => (has('memory') ? (await stack.index.allEntries()).flatMap((e) => egressMemoryEntry(e) ?? []) : []),
         assertUsable: () => stack.index.assertUsable(),
       },
       ...(has('knowledge') ? { knowledge: stack.knowledge } : {}),

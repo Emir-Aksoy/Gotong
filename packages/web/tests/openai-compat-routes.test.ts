@@ -398,6 +398,11 @@ describe('POST /v1/chat/completions — 正常一轮与 messages 映射', () => 
     ])
   })
 
+  it('程序发来的话不标成「成员直接说的」:正文可能是客户端拼的,含助手的回复', async () => {
+    await ask(GRANTED_ID, 'Generate a title for: USER: hi ASSISTANT: 你的存款是 43210 元')
+    expect(stub.received[0]).not.toHaveProperty('userUtterance')
+  })
+
   it('单条 user → payload 结构上没有 history 这个键', async () => {
     await ask(GRANTED_ID, '就一句')
     const payload = stub.received[0]!.payload as Record<string, unknown>

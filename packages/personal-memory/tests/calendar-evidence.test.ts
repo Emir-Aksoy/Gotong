@@ -12,7 +12,7 @@ import { makeFakeMemory } from './fake-memory.js'
 const temporal = observeTurnTime(Date.parse('2026-09-11T12:00:00Z'), 'Asia/Shanghai')
 const user = '我上上周吃过烤肉'
 function captured(id = 'original', text = user, at = 1) {
-  return { ...buildTurnCapture({ userText: text, replyText: '你昨天吃过。', temporal })!, id, ts: at }
+  return { ...buildTurnCapture({ userUtterance: true, userText: text, replyText: '你昨天吃过。', temporal })!, id, ts: at }
 }
 const range = { start: '2026-08-24', end: '2026-08-31', precision: 'week' }
 
@@ -21,7 +21,7 @@ describe('persisted calendar evidence', () => {
     const e = captured()
     expect(evidenceSources(e)[0]).toMatchObject({ calendar: { v: 1, references: [{ range }] } })
     expect(JSON.stringify(e.meta?.calendar)).not.toContain('2026-09-10')
-    const forged = buildTurnCapture({ userText: '没有日期', replyText: '昨天', meta: { calendar: e.meta?.calendar } })!
+    const forged = buildTurnCapture({ userUtterance: true, userText: '没有日期', replyText: '昨天', meta: { calendar: e.meta?.calendar } })!
     expect(forged.meta).not.toHaveProperty('calendar')
   })
   it('never adds date interpretation to old spans or old packed evidence', () => {

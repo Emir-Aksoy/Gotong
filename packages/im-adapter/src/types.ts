@@ -90,6 +90,14 @@ export interface ImMessage {
   from: ImUser
   /** Free-form body. May be empty when `attachments` carries the payload. */
   text: string
+  /**
+   * `text` is not, or not entirely, what the sender typed or said: an image
+   * description a vision model wrote, a failure marker, a file name, a message
+   * forwarded from someone else, a quoted reply. Consumers must not keep such
+   * text as the sender's own words. A voice transcript is NOT derived — it is
+   * what they said. Absent = the sender's words, as far as the wire can tell.
+   */
+  derivedText?: true
   attachments?: ImAttachment[]
   /** Platform-side message id. Useful for "reply to" / de-dup. */
   messageId?: string

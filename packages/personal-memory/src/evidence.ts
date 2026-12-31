@@ -9,6 +9,12 @@ export interface UserEvidence {
   temporal?: TurnTime
   calendar?: CalendarReferences
   scope?: string
+  /**
+   * The turn was dispatched as the member's own words (`Task.userUtterance`).
+   * Absent on quotes kept before that mark existed: those may have been composed
+   * by another agent, and nothing left on the entry can tell which.
+   */
+  direct?: true
 }
 
 const MAX_SOURCES = 8
@@ -52,7 +58,7 @@ export function evidenceSources(e: MemoryEntry): UserEvidence[] {
       if (s.temporal !== undefined && !temporal) return []
       const calendar = calendarOf(s.calendar, text, temporal)
       if (Object.hasOwn(s, 'calendar') && !calendar) return []
-      out.push({ sourceId: s.sourceId, text, ...(temporal ? { temporal } : {}), ...(calendar ? { calendar } : {}), ...(scope !== undefined ? { scope } : {}) })
+      out.push({ sourceId: s.sourceId, text, ...(temporal ? { temporal } : {}), ...(calendar ? { calendar } : {}), ...(scope !== undefined ? { scope } : {}), ...(s.direct === true ? { direct: true as const } : {}) })
     }
     return uniqueSources(out) ?? []
   }
@@ -64,7 +70,7 @@ export function evidenceSources(e: MemoryEntry): UserEvidence[] {
   if (e.meta?.temporal !== undefined && !temporal) return []
   const calendar = calendarOf(e.meta?.calendar, text, temporal)
   if (Object.hasOwn(e.meta ?? {}, 'calendar') && !calendar) return []
-  return [{ sourceId: e.id, text, ...(temporal ? { temporal } : {}), ...(calendar ? { calendar } : {}), ...(scope !== undefined ? { scope } : {}) }]
+  return [{ sourceId: e.id, text, ...(temporal ? { temporal } : {}), ...(calendar ? { calendar } : {}), ...(scope !== undefined ? { scope } : {}), ...(span.direct === true ? { direct: true as const } : {}) }]
 }
 
 function uniqueSources(sources: readonly UserEvidence[]): UserEvidence[] | undefined {
@@ -94,7 +100,8 @@ export function packEvidence(sources: readonly UserEvidence[], cap: number, extr
     const start = text.length
     text += source.text
     spans.push({ sourceId: source.sourceId, speaker: 'user', start, end: text.length,
-      ...(source.temporal ? { temporal: source.temporal } : {}), ...(source.calendar ? { calendar: source.calendar } : {}) })
+      ...(source.temporal ? { temporal: source.temporal } : {}), ...(source.calendar ? { calendar: source.calendar } : {}),
+      ...(source.direct ? { direct: true } : {}) })
   }
   const meta = { ...extra }
   delete meta.temporal

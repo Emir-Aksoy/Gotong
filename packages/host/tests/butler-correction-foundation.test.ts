@@ -18,14 +18,14 @@ describe('butler correction foundation with a real owner store', () => {
     roots.push(rootDir)
     const owner = { kind: 'user', id: 'alice' } as const
     await mkdir(ownerDir(rootDir, owner), { recursive: true })
-    const old = { ...buildTurnCapture({ userText: '上周我吃了烤肉', replyText: 'Wrong date in assistant reply', temporal, meta: { userId: 'alice' } })!, id: 'old', ts: 0 }
+    const old = { ...buildTurnCapture({ userUtterance: true, userText: '上周我吃了烤肉', replyText: 'Wrong date in assistant reply', temporal, meta: { userId: 'alice' } })!, id: 'old', ts: 0 }
     const filler = Array.from({ length: 10000 }, (_, i) => ({ id: `filler-${i}`, kind: 'episodic', text: `Synthetic unrelated record ${i}`, ts: i + 1 }))
     const path = kindFile(rootDir, owner, 'episodic')
     const diskBefore = [old, ...filler].map(e => JSON.stringify(e)).join('\n') + '\n'
     await writeFile(path, diskBefore)
     const alice = openButlerMemory({ rootDir, userId: 'alice', logger })
     const bob = openButlerMemory({ rootDir, userId: 'bob', logger })
-    await bob.remember({ ...buildTurnCapture({ userText: '上周我吃了烤肉', replyText: '', temporal, meta: { userId: 'bob' } })!, id: 'bob-same-quote' })
+    await bob.remember({ ...buildTurnCapture({ userUtterance: true, userText: '上周我吃了烤肉', replyText: '', temporal, meta: { userId: 'bob' } })!, id: 'bob-same-quote' })
 
     expect((await alice.list({ limit: 10000 })).some(e => e.id === 'old')).toBe(false)
     const snapshot = await alice.snapshot()

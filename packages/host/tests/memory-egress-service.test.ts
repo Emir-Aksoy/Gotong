@@ -18,10 +18,10 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import type { Logger } from '@gotong/core'
-import { buildTurnCapture, consolidateTiered } from '@gotong/personal-memory'
+import { buildTurnCapture, consolidateTiered, promoteCluster } from '@gotong/personal-memory'
 import {
   MemoryAccessToolset,
-  egressMemoryEntryAllowed,
+  egressMemoryEntry,
   enumerateLifeSearchNodes,
   openKnowledgeLibrary,
   openLifeArchive,
@@ -264,7 +264,7 @@ describe('MemoryEgressService', () => {
       expect(new Set(stores)).toEqual(new Set(['memory']))
     })
 
-    it('放行记忆只给整段都是成员原话的长期记忆:逐轮对话记录搜不到、读不到', async () => {
+    it('放行记忆只给长期记忆里的成员原话:逐轮对话记录搜不到、读不到', async () => {
       await seed('alice')
       await allow('alice', { memory: 'allow' })
       // 阳性对照:这轮对话原文确实在记忆里,阿同自己搜得到。
@@ -292,7 +292,7 @@ describe('MemoryEgressService', () => {
 
       // 新格式:捕获时记下了成员原话的位置,整理只保留原话。
       for (let i = 0; i < 12; i++) {
-        await memory.remember(buildTurnCapture({ userText: `二号店想开在河边 ${i}`, replyText: '河边那间月租 98765 元' })!)
+        await memory.remember(buildTurnCapture({ userUtterance: true, userText: `二号店想开在河边 ${i}`, replyText: '河边那间月租 98765 元' })!)
       }
       const fresh = await consolidateTiered({ memory, force: true, keepRecent: 0, summarize: async () => '不该被用到的摘要' })
       expect(fresh!.digests.length).toBeGreaterThan(0)
@@ -307,6 +307,34 @@ describe('MemoryEgressService', () => {
         expect(page).toContain('二号店想开在河边')
         expect(page).not.toContain('98765')
       }
+    })
+
+    it('整理把新话并进含旧句子的同一条档案:外部只看到标明「直接说的」那几句', async () => {
+      const memory = openButlerMemory({ rootDir: memoryRoot, userId: 'alice', logger: silentLogger })
+      const fold = async (): Promise<void> => {
+        // 最近一条整理时总会留着,所以先垫一条无关的。
+        await memory.remember({ kind: 'episodic', text: 'Butler: 早', meta: { turn: true } })
+        const d = await consolidateTiered({ memory, force: true, keepRecent: 1, summarize: async () => '不该被用到的摘要' })
+        for (const { tier } of d!.digests) await promoteCluster({ memory, tier, force: true, summarize: async () => '不该被用到的摘要' })
+      }
+      // 标记上线之前捕获的一轮:位置记着,但没有 `direct`(阿同转派时自己写的话那时也长这样)。
+      const text = 'User: 河边那间的存款证明写 43210 元\nButler: 好'
+      await memory.remember({ kind: 'episodic', text, meta: { turn: true, userSpan: { v: 1, start: 6, end: text.indexOf('\n') } } })
+      await fold()
+      await memory.remember(buildTurnCapture({ userUtterance: true, userText: '河边那间的门头想刷成蓝色', replyText: '好' })!)
+      await fold()
+      // 夹具自检:两句确实并进了同一条,阿同自己搜得到旧的那句。
+      const profile = (await memory.list({ limit: 50 })).find((e) => e.text.includes('蓝色'))!
+      expect(profile.text).toContain('43210')
+      expect((await butlerSearch('存款证明')).some((h) => h.excerpt.includes('43210'))).toBe(true)
+
+      await allow('alice', { memory: 'allow' })
+      const found = hits(await svc.search(alice, { query: '河边 门头' }))
+      expect(found.map((h) => h.id)).toEqual([`memory:${profile.id}`])
+      const page = JSON.stringify(ok(await svc.read(alice, { id: found[0]!.id, revision: found[0]!.revision })))
+      expect(page).toContain('蓝色')
+      expect(page + JSON.stringify(found)).not.toContain('43210')
+      expect(JSON.stringify(ok(await svc.search(alice, { query: '存款证明 43210' })))).not.toContain('43210')
     })
 
     it('排队期间成员改成拒绝:还没开始的读取不再交出内容', async () => {
@@ -458,7 +486,7 @@ describe('MemoryEgressService', () => {
         userId: 'alice',
         // 出口的「记忆」只给成员原话,对照组也用同一条过滤;「确实被拿掉了」由上面单独的用例守。
         recallIndex: {
-          allEntries: async () => (await index.allEntries()).filter(egressMemoryEntryAllowed),
+          allEntries: async () => (await index.allEntries()).flatMap((e) => egressMemoryEntry(e) ?? []),
           assertUsable: () => index.assertUsable(),
         },
         knowledge: openKnowledgeLibrary({ dir: join(dir, 'knowledge'), logger: silentLogger }),

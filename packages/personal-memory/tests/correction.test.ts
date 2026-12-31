@@ -8,7 +8,7 @@ const time = { v: 1 as const, observedAt: Date.parse('2026-09-01T06:00:00Z'), ti
 const newTime = { ...time, observedAt: Date.parse('2026-09-11T06:00:00Z') }
 const oldText = 'I ate barbecue yesterday'
 function raw(id = 'old', text = oldText): MemoryEntry {
-  return { ...buildTurnCapture({ userText: text, replyText: 'The assistant repeated a wrong date', temporal: time, meta: { userId: 'alice' } })!, id, ts: time.observedAt }
+  return { ...buildTurnCapture({ userUtterance: true, userText: text, replyText: 'The assistant repeated a wrong date', temporal: time, meta: { userId: 'alice' } })!, id, ts: time.observedAt }
 }
 function packed(id: string, records: MemoryEntry[], extra: Record<string, unknown> = {}): MemoryEntry {
   return { ...packEvidence(records.flatMap(evidenceSources), 10000, extra)!, id, ts: time.observedAt + 1000 }
@@ -95,7 +95,7 @@ describe('source-based correction planning (no I/O or authorization)', () => {
   })
 
   it('reports a valid timed assistant-only capture as untraced instead of broken evidence', () => {
-    const assistant = { ...buildTurnCapture({ userText: '', replyText: 'Assistant note', temporal: time })!, id: 'assistant', ts: 1 }
+    const assistant = { ...buildTurnCapture({ userUtterance: true, userText: '', replyText: 'Assistant note', temporal: time })!, id: 'assistant', ts: 1 }
     const plan = prepareEvidenceCorrection([raw(), assistant], options())
     expect(plan.status).toBe('ready')
     if (plan.status !== 'ready') throw new Error('expected ready')

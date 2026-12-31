@@ -22,6 +22,7 @@ import type { AncestryNode, ParticipantId, Task } from '../src/types.js'
 class CaptureAgent extends AgentParticipant {
   public capturedAncestry: readonly AncestryNode[] | undefined
   public capturedDataClasses: readonly string[] | undefined
+  public capturedUtterance: boolean | undefined
   public called = false
   constructor(id: string, capabilities: readonly string[]) {
     super({ id, capabilities })
@@ -30,6 +31,7 @@ class CaptureAgent extends AgentParticipant {
     this.called = true
     this.capturedAncestry = task.ancestry
     this.capturedDataClasses = task.dataClasses
+    this.capturedUtterance = task.userUtterance
     return 'ok'
   }
 }
@@ -70,6 +72,34 @@ describe('installPeerLink — ancestry crosses the hub boundary', () => {
     })
     expect(result.kind).toBe('ok')
     expect(writer.capturedAncestry).toEqual(chain)
+
+    await hubA.stop()
+    await hubB.stop()
+  })
+
+  it("drops a peer's claim that the text is its user's own words", async () => {
+    const hubA = Hub.inMemory()
+    const hubB = Hub.inMemory()
+    await Promise.all([hubA.start(), hubB.start()])
+    const local = new CaptureAgent('local', ['note'])
+    const writer = new CaptureAgent('writer', ['draft'])
+    hubA.register(local)
+    hubB.register(writer)
+    const { a: linkAtoB, b: linkBtoA } = createInprocHubLinkPair({ aPeerId: 'hubB', bPeerId: 'hubA' })
+    installPeerLink({ hub: hubA, link: linkAtoB, remoteCapabilities: ['draft'], outboundCaps: ['draft'] })
+    installPeerLink({ hub: hubB, link: linkBtoA, remoteCapabilities: [] })
+
+    const send = (cap: string) => hubA.dispatch({
+      from: 'system' as ParticipantId,
+      strategy: { kind: 'capability', capabilities: [cap] },
+      payload: 'x',
+      userUtterance: true,
+    })
+    expect((await send('note')).kind).toBe('ok')
+    expect((await send('draft')).kind).toBe('ok')
+    expect(local.capturedUtterance).toBe(true) // the same dispatch does carry it on this hub
+    expect(writer.called).toBe(true)
+    expect(writer.capturedUtterance).toBeUndefined()
 
     await hubA.stop()
     await hubB.stop()

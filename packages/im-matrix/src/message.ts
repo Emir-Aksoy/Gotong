@@ -164,6 +164,9 @@ export function matrixToImMessage(
     // best-effort textual representation. Matches Telegram's
     // `text ?? caption ?? ''` pattern.
     text: content.body,
+    // Media bodies are file names; a reply body may open with the "> " fallback
+    // that quotes the message being answered — possibly the butler's own.
+    ...(attachments.length > 0 || content.body.startsWith('> ') ? { derivedText: true as const } : {}),
     attachments: attachments.length > 0 ? attachments : undefined,
     messageId: event.event_id,
     chatId: roomId,

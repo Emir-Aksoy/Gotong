@@ -227,7 +227,7 @@ async function act2(): Promise<void> {
     id, kind: 'episodic', text: `User: ${user} / Butler: 用户最爱的饮料是珍珠奶茶`,
     ts: T0 + i * 60_000,
     meta: {
-      userSpan: { v: 1, start: 6, end: 6 + user.length },
+      userSpan: { v: 1, start: 6, end: 6 + user.length, direct: true },
       temporal: { v: 1, observedAt: T0 + i * 60_000, timeZone: 'UTC', basis: 'turn-start' },
     },
   }))

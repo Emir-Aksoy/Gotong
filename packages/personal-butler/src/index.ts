@@ -401,7 +401,7 @@ export {
   scopeLifeNodes,
   scopeLifeDomains,
   scopeHasLife,
-  egressMemoryEntryAllowed,
+  egressMemoryEntry,
   type EgressPolicy,
   type EgressPolicyCheck,
   type EgressScope,

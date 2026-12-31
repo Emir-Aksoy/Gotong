@@ -11,7 +11,7 @@ import { entry, makeFakeMemory } from './fake-memory.js'
 
 const time = { v: 1 as const, observedAt: Date.parse('2026-09-01T06:00:00Z'), timeZone: 'America/Los_Angeles', basis: 'turn-start' as const }
 const source = (id: string, at: number, text = 'Last week I ate barbecue', userId = 'alice') => ({
-  id, ts: at, ...buildTurnCapture({ userText: text, replyText: 'You ate it yesterday.', temporal: { ...time, observedAt: at }, meta: { userId } })!,
+  id, ts: at, ...buildTurnCapture({ userUtterance: true, userText: text, replyText: 'You ate it yesterday.', temporal: { ...time, observedAt: at }, meta: { userId } })!,
 })
 const summarize = async () => 'User ate barbecue yesterday and loves barbecue'
 
@@ -55,6 +55,17 @@ describe('source-preserving consolidation', () => {
     if (mode === 'flat') await consolidate({ memory: mem, summarize, force: true, keepRecent: 1, profileHardCap: 200 })
     else await consolidateTiered({ memory: mem, summarize, force: true, keepRecent: 1, digestHardCap: 200 })
     expect(mem.entries).toEqual([original, old, source('recent', time.observedAt + 2)])
+  })
+
+  it.each(['flat', 'tiered'])('%s leaves turns the member did not speak out of the durable quotes', async mode => {
+    const relay = { id: 'relay', ts: time.observedAt, ...buildTurnCapture({ userText: 'The user has 43210 in savings', replyText: 'ok', temporal: time, meta: { userId: 'alice' } })! }
+    const mem = makeFakeMemory([relay, source('s1', time.observedAt + 1), source('recent', time.observedAt + 2)])
+    if (mode === 'flat') await consolidate({ memory: mem, summarize, force: true, keepRecent: 1 })
+    else await consolidateTiered({ memory: mem, summarize, force: true, keepRecent: 1 })
+    const durable = mem.entries.filter(e => e.kind === 'semantic')
+    expect(durable.map(e => e.text)).toEqual(['Last week I ate barbecue'])
+    // Not lost either: the log entry stays until the budget evicts it.
+    expect(mem.entries.map(e => e.id)).toContain('relay')
   })
 
   it('does not delete sources when saving fails or a backend returns a corrupt replacement', async () => {

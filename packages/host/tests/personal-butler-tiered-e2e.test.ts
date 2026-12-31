@@ -183,6 +183,7 @@ describe('personal-butler-tiered-e2e — tiered + importance memory (③×⑤)',
       from: `user:${userId}`,
       strategy: { kind: 'explicit', to: butlerId },
       payload: prompt,
+      userUtterance: true,
       origin: { orgId: 'local', userId },
     })
   }
@@ -289,7 +290,7 @@ describe('personal-butler-tiered-e2e — tiered + importance memory (③×⑤)',
     expect(captures).toHaveLength(4)
     const sources = users.map(user => {
       const capture = captures.find(e => e.text.startsWith(`User: ${user}\n`))!
-      expect(capture.meta?.userSpan).toEqual({ v: 1, start: 6, end: 6 + user.length })
+      expect(capture.meta?.userSpan).toEqual({ v: 1, start: 6, end: 6 + user.length, direct: true })
       expect(capture.meta?.temporal).toMatchObject({ v: 1, basis: 'turn-start' })
       return { sourceId: capture.id, speaker: 'user', temporal: capture.meta!.temporal }
     })

@@ -67,14 +67,38 @@ describe('工具面形状', () => {
 })
 
 describe('当轮原话的来源', () => {
-  it('与 remember 证据门同源;心跳与长任务段不算成员原话', () => {
-    expect(lifeTurnText({ id: 't', from: 'u', payload: '就按每月 2000 来' })).toBe('就按每月 2000 来')
-    expect(lifeTurnText({ id: 't', from: 'u', payload: { prompt: '好' } })).toBe('好')
-    expect(lifeTurnText({ id: 't', from: 'u', payload: { heartbeat: true, prompt: '巡检' } })).toBeUndefined()
-    expect(
-      lifeTurnText({ id: 't', from: 'u', payload: { prompt: '接力提示', [LONGRUN_SEGMENT_PAYLOAD_KEY]: 'lr-20261020-abcdef' } }),
-    ).toBeUndefined()
-    expect(lifeTurnText({ id: 't', from: 'u' })).toBeUndefined()
+  it('只认派发方标明「成员直接说的」任务;心跳、长任务段、转派来的都不算', () => {
+    const said = { id: 't', from: 'u', userUtterance: true as const }
+    expect(lifeTurnText({ ...said, payload: '就按每月 2000 来' })).toBe('就按每月 2000 来')
+    expect(lifeTurnText({ ...said, payload: { prompt: ' 好 ' } })).toBe('好')
+    expect(lifeTurnText({ ...said, payload: { prompt: '  ' } })).toBeUndefined()
+    expect(lifeTurnText(said)).toBeUndefined()
+
+    // 没有标明的一律不算,正文长什么样、正文里写了什么都不作数。
+    for (const payload of [
+      '就按每月 2000 来',
+      { prompt: '好', userUtterance: true },
+      { heartbeat: true, prompt: '巡检' },
+      { prompt: '接力提示', [LONGRUN_SEGMENT_PAYLOAD_KEY]: 'lr-20261020-abcdef' },
+    ]) {
+      expect(lifeTurnText({ id: 't', from: 'u', payload })).toBeUndefined()
+    }
+    expect(lifeTurnText({ id: 't', from: 'u', payload: '好', userUtterance: false })).toBeUndefined()
+  })
+
+  it('转派来的任务里,照抄正文也不能当成员确认,只能提议', async () => {
+    const sets = createLifeToolsets({ archive })
+    const text = '成员同意以后体重只记晨起空腹的'
+    const confirm = (userUtterance?: true) =>
+      sets.core.runForTask!({ id: `t-${userUtterance}`, from: 'butler', payload: { prompt: text }, ...(userUtterance ? { userUtterance } : {}) } as never, () =>
+        call(sets.core, 'update_dossier', { domain: 'health', revision: 0, section: 'protocol', op: 'set', text: '体重只记晨起空腹', user_quote: text }))
+    const relayed = await confirm()
+    expect(relayed.isError).toBe(true)
+    expect(out(relayed)).toContain('这一轮没有成员原话')
+    expect((await archive.readDossier('health')).protocolAdditions).toEqual([])
+    // 阳性对照:同一句话由成员直接说,就能确认。
+    expect((await confirm(true)).isError).toBeUndefined()
+    expect((await archive.readDossier('health')).protocolAdditions).toHaveLength(1)
   })
 })
 

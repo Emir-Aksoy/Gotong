@@ -21,6 +21,7 @@ function task(payload: unknown, opts: { id?: string; from?: string; title?: stri
 describe('buildTurnCapture', () => {
   it('builds an episodic entry with User/Butler lines + traceable meta', () => {
     const e = buildTurnCapture({
+      userUtterance: true,
       userText: 'remember milk',
       replyText: 'noted',
       taskId: 't9',
@@ -32,22 +33,29 @@ describe('buildTurnCapture', () => {
     expect(e!.meta).toMatchObject({ turn: true, taskId: 't9', from: 'user:alice' })
   })
 
+  it('does not attribute the prompt to the member unless the task says they spoke', () => {
+    const e = buildTurnCapture({ userText: '昨天我还了信用卡', replyText: 'ok', meta: { userSpan: { v: 1, start: 0, end: 3, direct: true } } })!
+    expect(e.text).toBe("Prompt (not the user's words): 昨天我还了信用卡\nButler: ok")
+    expect(e.meta).toEqual({ turn: true })
+  })
+
   it('preserves user newlines while compacting assistant display text', () => {
-    const e = buildTurnCapture({ userText: 'line one\n  line two', replyText: 'a\nb' })
+    const e = buildTurnCapture({ userUtterance: true, userText: 'line one\n  line two', replyText: 'a\nb' })
     expect(e!.text).toBe('User: line one\n  line two\nButler: a b')
   })
 
   it('returns null when there is nothing to record (both sides empty)', () => {
-    expect(buildTurnCapture({ userText: '   ', replyText: '' })).toBeNull()
+    expect(buildTurnCapture({ userUtterance: true, userText: '   ', replyText: '' })).toBeNull()
   })
 
   it('keeps the entry even when one side is empty', () => {
-    const e = buildTurnCapture({ userText: 'just a question', replyText: '' })
+    const e = buildTurnCapture({ userUtterance: true, userText: 'just a question', replyText: '' })
     expect(e!.text).toBe('User: just a question')
   })
 
   it('merges caller meta (e.g. a per-user namespace key) over the turn marker', () => {
     const e = buildTurnCapture({
+      userUtterance: true,
       userText: 'hi',
       replyText: 'hey',
       meta: { user: 'alice', source: 'im' },
@@ -57,6 +65,7 @@ describe('buildTurnCapture', () => {
 
   it('respects maxChars by truncating each side, marking the cut', () => {
     const e = buildTurnCapture({
+      userUtterance: true,
       userText: 'a'.repeat(500),
       replyText: 'b'.repeat(500),
       maxChars: 40,

@@ -33,7 +33,7 @@ import { createHash } from 'node:crypto'
 
 import type { Task } from '@gotong/core'
 import type { LlmAgentToolset, LlmToolCallResult, LlmToolDefinition } from '@gotong/llm'
-import { extractUserText, isHeartbeatPayload } from '@gotong/personal-memory'
+import { extractUserText } from '@gotong/personal-memory'
 
 import { ButlerError } from './errors.js'
 import {
@@ -55,7 +55,6 @@ import {
 } from './life-render.js'
 import type { LifeArchive, LifeDossier } from './life-store.js'
 import { LIFE_DOMAIN_TEMPLATES, allLifeStreamRefs, findLifeDomain, findLifeStream } from './life-templates.js'
-import { readLongRunChildMarker, readLongRunSegmentMarker } from './longrun-dossier.js'
 
 /** 读取预算:由 host 用 `new MemoryReadBudget(total, page)` 构造后注入(鸭子类型)。 */
 export interface LifeReadBudget {
@@ -70,7 +69,7 @@ export const LIFE_READ_BYTES = 9000
 export const LIFE_READ_PAGE_BYTES = 3600
 
 /** `runForTask` 收到的任务:`LlmAgent` 与管家的四个调用点都传完整 Task(有回归测试守着)。 */
-export type LifeTaskLike = { readonly id: string; readonly from: string; readonly payload?: unknown }
+export type LifeTaskLike = { readonly id: string; readonly from: string; readonly payload?: unknown; readonly userUtterance?: boolean }
 
 export interface LifeToolsetOptions {
   readonly archive: LifeArchive
@@ -81,17 +80,13 @@ export interface LifeToolsetOptions {
 }
 
 /**
- * 当轮成员原话:与 `remember` 证据门同一来源(`extractUserText`)。心跳与长任务
- * 段/子轮的 payload 是机器渲染的提示词,不算成员原话。审批恢复的任务 payload
- * 仍是原来那句话——恢复的是同一轮,所以照常可用。
+ * 当轮成员原话:与 `remember` 证据门同一来源(`extractUserText`)、同一条件(`Task.userUtterance`)。
+ * 只认成员在聊天窗里直接说的话;心跳、长任务分段、别的 agent 转派来的、工作流步骤、程序客户端
+ * 发来的,payload 都是机器写的,不算。审批恢复的任务仍是原来那一轮,标记随任务一起存着,照常可用。
  */
 export function lifeTurnText(task: LifeTaskLike): string | undefined {
-  const payload = task.payload
-  if (payload === undefined || payload === null) return undefined
-  if (readLongRunSegmentMarker(payload) !== null || readLongRunChildMarker(payload) !== null) return undefined
-  const t = task as unknown as Task
-  if (isHeartbeatPayload(t)) return undefined
-  const said = extractUserText(t).trim()
+  if (task.userUtterance !== true) return undefined
+  const said = extractUserText(task as unknown as Task).trim()
   return said === '' ? undefined : said
 }
 
@@ -259,7 +254,7 @@ export function createLifeToolsets(opts: LifeToolsetOptions): { core: LlmAgentTo
     if (typeof raw !== 'string' || raw.trim() === '') throw new ButlerError('life_invalid', 'user_quote 不能为空')
     const said = taskScope.getStore()?.said
     if (!said) {
-      throw new ButlerError('life_invalid', '这一轮没有成员原话(后台心跳或长任务分段),只能先写成提议(op=propose),等成员下次确认')
+      throw new ButlerError('life_invalid', '这一轮没有成员原话(后台任务、别的助手转来的、图片识别出来的都不算),只能先写成提议(op=propose),等成员下次确认')
     }
     if (norm(raw) !== norm(said)) {
       throw new ButlerError(

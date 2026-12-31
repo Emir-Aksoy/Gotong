@@ -174,6 +174,20 @@ export interface Task {
    * task declares no classes (unrestricted).
    */
   dataClasses?: readonly string[]
+  /**
+   * The payload's text is, verbatim, what the person in `origin.userId` typed
+   * or said just now on a surface that authenticated them (an IM chat, the
+   * signed-in web chat); in a group chat it may carry their name in front.
+   * Provenance, not permission: memory uses it to decide whether a turn may be
+   * kept as "the user's own words".
+   *
+   * Set by dispatching CODE, never derived from the payload, so a model filling
+   * in tool arguments cannot claim it. Absent = not the user's words — every
+   * relay, workflow step, reminder and program client. Deliberately dropped on
+   * inbound federation and on `Hub.retry`: a peer's claim about who spoke is
+   * not ours to vouch for.
+   */
+  userUtterance?: true
   createdAt: number
 }
 

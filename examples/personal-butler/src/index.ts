@@ -129,6 +129,7 @@ function task(id: string, prompt: string): Task {
     from: 'user:alice',
     strategy: { kind: 'explicit', to: 'butler' },
     payload: prompt,
+    userUtterance: true, // alice typed it; without this the butler may not keep it as her words
     createdAt: Date.now(),
   }
 }

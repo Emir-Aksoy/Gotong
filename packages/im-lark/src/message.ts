@@ -295,6 +295,8 @@ export function larkToImMessage(
   return {
     from,
     text,
+    // A file message's text is the file's name.
+    ...(message.message_type === 'file' ? { derivedText: true as const } : {}),
     attachments: attachments.length > 0 ? attachments : undefined,
     messageId: message.message_id,
     chatId: message.chat_id,

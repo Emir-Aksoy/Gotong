@@ -116,6 +116,9 @@ function task(id: string, prompt: string): Task {
   return { id, from: 'user:alice', strategy: { kind: 'explicit', to: 'butler' }, payload: prompt }
 }
 
+/** The same turn, dispatched by an entry point that knows the member said it. */
+const spoken = (id: string, prompt: string): Task => ({ ...task(id, prompt), userUtterance: true })
+
 function okText(res: { kind: string; output?: unknown }): string {
   expect(res.kind).toBe('ok')
   return (res.output as { text: string }).text
@@ -160,7 +163,7 @@ describe('PersonalButlerAgent — benign tools run inline', () => {
         memory: emptyMemory(),
         benign: createLifeToolsets({ archive }).core,
       })
-      expect(okText(await agent.onTask(task('life-turn', said)))).toBe('记下了')
+      expect(okText(await agent.onTask(spoken('life-turn', said)))).toBe('记下了')
       expect((await archive.readDossier('health')).protocolAdditions.map((a) => a.quote)).toEqual([said])
     } finally {
       rmSync(dir, { recursive: true, force: true })
@@ -452,7 +455,7 @@ describe('PersonalButlerAgent — resume injects the decision', () => {
       requireUserEvidence: true, captureNow: () => clock, captureTimeZone: 'UTC', captureMeta: { userId: 'alice' },
       governed: governedToolset([], async () => ({ decision: 'approve', reason: 'test' })),
     })
-    const t = task('original', quote)
+    const t = spoken('original', quote)
     let state: unknown
     try { await makeAgent().onTask(t) } catch (err) {
       if (!(err instanceof SuspendTaskError)) throw err
@@ -462,7 +465,7 @@ describe('PersonalButlerAgent — resume injects the decision', () => {
     expect((await makeAgent().onResume(t, { ...(state as object), answer: { approved: true } })).kind).toBe('ok')
     const evidence = writes.filter(e => e.kind === 'semantic').flatMap(evidenceSources)
     expect(evidence).toHaveLength(1)
-    expect(evidence[0]).toMatchObject({ text: quote, temporal: { observedAt: originalTime }, scope: 'alice' })
+    expect(evidence[0]).toMatchObject({ text: quote, temporal: { observedAt: originalTime }, scope: 'alice', direct: true })
   })
   function parkedThenScript(extraTurns: LlmStreamChunk[][]): {
     agent: PersonalButlerAgent

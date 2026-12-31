@@ -705,6 +705,8 @@ export async function handleImMessage(
         },
         title: `im:${platform}`,
         origin: { orgId: 'local', userId },
+        // The one IM path where the payload is what the member just said.
+        userUtterance: msg.derivedText !== true,
       })
       // CARE-M2 — provider 病了给 canned 大白话而不是原始异常;答上话了在
       // 恢复边沿播一声。llmOutage 未接线 → 老路径字节不变。

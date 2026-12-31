@@ -31,7 +31,7 @@ describe('forward-only turn time', () => {
     vi.spyOn(Intl, 'DateTimeFormat').mockImplementation(function () { throw new Error('Intl unavailable') })
     const memory = makeFakeMemory()
     for (const observedAt of [at, at + 86400_000]) {
-      const captured = buildTurnCapture({ userText: 'today I ate barbecue', replyText: 'ok', temporal: observeTurnTime(observedAt) })!
+      const captured = buildTurnCapture({ userUtterance: true, userText: 'today I ate barbecue', replyText: 'ok', temporal: observeTurnTime(observedAt) })!
       expect(captured.meta?.temporal).toMatchObject({ observedAt, timeZone: 'UTC' })
       expect((await rememberNovel(captured, { memory })).folded).toBe(false)
     }
@@ -53,10 +53,10 @@ describe('forward-only turn time', () => {
   })
 
   it('adds only a caller-supplied local anchor and rejects extra-meta spoofing', () => {
-    const input = { userText: 'today I ate barbecue', replyText: 'ok', meta: { temporal: { ...anchor, observedAt: 0 }, owner: 'alice' } }
+    const input = { userUtterance: true, userText: 'today I ate barbecue', replyText: 'ok', meta: { temporal: { ...anchor, observedAt: 0 }, owner: 'alice' } }
     expect(buildTurnCapture({ ...input, temporal: anchor })!.meta).toMatchObject({ temporal: anchor, owner: 'alice' })
     expect(buildTurnCapture(input)!.meta).not.toHaveProperty('temporal')
-    expect(buildTurnCapture({ userText: 'hi', replyText: 'ok' })!.meta).toEqual({ turn: true, userSpan: { v: 1, start: 6, end: 8 } })
+    expect(buildTurnCapture({ userUtterance: true, userText: 'hi', replyText: 'ok' })!.meta).toEqual({ turn: true, userSpan: { v: 1, start: 6, end: 8, direct: true } })
   })
 
   it('makes identical words spoken on different dates distinguishable in frozen context', () => {

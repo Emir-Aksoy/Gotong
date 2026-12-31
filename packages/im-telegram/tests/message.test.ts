@@ -194,6 +194,15 @@ describe('telegramToImMessage', () => {
     expect(im!.attachments).toBeUndefined()
   })
 
+  it('marks forwarded and inline-bot text as not the sender\'s own; a plain message or caption is', () => {
+    const derived = (over: Partial<TelegramMessage>) => telegramToImMessage(makeMsg({ text: 'x', ...over }))!.derivedText
+    expect(derived({ forward_origin: { type: 'user' } })).toBe(true)
+    expect(derived({ forward_date: 1_700_000_000 })).toBe(true)
+    expect(derived({ via_bot: { id: 9, is_bot: true, first_name: 'gif' } })).toBe(true)
+    expect(derived({})).toBeUndefined()
+    expect(derived({ text: undefined, caption: 'see attached' })).toBeUndefined()
+  })
+
   it('uses caption when there is no text but there is a photo', () => {
     const im = telegramToImMessage(
       makeMsg({

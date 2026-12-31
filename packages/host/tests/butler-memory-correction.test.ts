@@ -21,7 +21,7 @@ async function setup() {
   const rootDir = await mkdtemp(join(tmpdir(), 'gotong-correction-files-'))
   let tick = 1
   const memory = openButlerMemory({ rootDir, userId: 'alice', logger, now: () => tick++ })
-  const old = await memory.remember({ ...buildTurnCapture({ userText: oldQuote, replyText: '旧错误回答', temporal: time, meta: { userId: 'alice' } })!, id: 'old-turn' })
+  const old = await memory.remember({ ...buildTurnCapture({ userUtterance: true, userText: oldQuote, replyText: '旧错误回答', temporal: time, meta: { userId: 'alice' } })!, id: 'old-turn' })
   const opts = { rootDir, userId: 'alice', logger, correction: correction(), now }
   return { rootDir, memory, old, opts }
 }
@@ -59,8 +59,8 @@ describe('internal correction of memory files, not a user-facing forget-complete
 
   it('updates every traced copy and preserves unrelated source evidence and the other owner', async () => {
     const { rootDir, memory, old, opts } = await setup()
-    const other = await memory.remember({ ...buildTurnCapture({ userText: '上周我买了咖啡', replyText: '', temporal: time, meta: { userId: 'alice' } })!, id: 'other-turn' })
-    const recent = await memory.remember({ ...buildTurnCapture({ userText: '我今天读了书', replyText: '', temporal: time, meta: { userId: 'alice' } })!, id: 'recent-turn' })
+    const other = await memory.remember({ ...buildTurnCapture({ userUtterance: true, userText: '上周我买了咖啡', replyText: '', temporal: time, meta: { userId: 'alice' } })!, id: 'other-turn' })
+    const recent = await memory.remember({ ...buildTurnCapture({ userUtterance: true, userText: '我今天读了书', replyText: '', temporal: time, meta: { userId: 'alice' } })!, id: 'recent-turn' })
     const summarize = vi.fn(async () => 'must not rewrite user evidence')
     const folded = await consolidate({ memory, summarize, force: true, keepRecent: 1, profileHardCap: 4096 })
     expect(folded!.consolidatedCount).toBe(2)
@@ -109,7 +109,7 @@ describe('internal correction of memory files, not a user-facing forget-complete
   it.each(['legacy', 'assistant-only'])('refuses untraced %s records rather than pretending derived copies are gone', async type => {
     const { rootDir, memory, opts } = await setup()
     await memory.remember(type === 'legacy' ? { kind: 'semantic', text: 'unknown provenance' }
-      : buildTurnCapture({ userText: '', replyText: 'untraced assistant output', temporal: time })!)
+      : buildTurnCapture({ userUtterance: true, userText: '', replyText: 'untraced assistant output', temporal: time })!)
     const before = await files(rootDir)
     await expect(correctButlerMemoryFiles(opts)).rejects.toMatchObject({ code: 'CORRECTION_UNTRACED' })
     expect(await files(rootDir)).toEqual(before)
@@ -138,7 +138,7 @@ describe('internal correction of memory files, not a user-facing forget-complete
     const original = MemoryFileHandle.prototype.snapshot
     const snapshot = vi.spyOn(MemoryFileHandle.prototype, 'snapshot').mockImplementationOnce(async function (this: MemoryFileHandle) {
       const out = await original.call(this)
-      await memory.remember({ ...buildTurnCapture({ userText: 'concurrent user statement', replyText: '', temporal: time, meta: { userId: 'alice' } })!, id: 'concurrent' })
+      await memory.remember({ ...buildTurnCapture({ userUtterance: true, userText: 'concurrent user statement', replyText: '', temporal: time, meta: { userId: 'alice' } })!, id: 'concurrent' })
       return out
     })
     try { await expect(correctButlerMemoryFiles(opts)).rejects.toMatchObject({ code: 'MUTATION_CONFLICT' }) }

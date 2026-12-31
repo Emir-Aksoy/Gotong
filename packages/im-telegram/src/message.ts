@@ -121,6 +121,9 @@ export function telegramToImMessage(msg: TelegramMessage): ImMessage | null {
   return {
     from,
     text: msg.text ?? msg.caption ?? '',
+    ...(msg.forward_origin !== undefined || msg.forward_date !== undefined || msg.via_bot !== undefined
+      ? { derivedText: true as const }
+      : {}),
     attachments: attachments.length > 0 ? attachments : undefined,
     messageId: String(msg.message_id),
     chatId: String(msg.chat.id),

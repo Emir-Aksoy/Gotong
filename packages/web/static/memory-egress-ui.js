@@ -22,7 +22,7 @@
       intro:
         '让你自己在用的其他 AI 助手(比如 Claude)只读地查阿同记下的东西。默认关闭。对方每次只拿得到几段摘录,拿不到整本;每一次读取都记在下面。心境和财务档案永远不对外提供。',
       memoryNote:
-        '「记忆」给的是阿同留下的、你说过的原话;逐轮对话记录和较早整理的旧记忆不给。「知识库」「任务本」「长任务档案」给的是阿同写下的内容。这几项都不分话题:你聊过的财务、心境也可能在里面。介意的话设成「先问我」或「拒绝」。',
+        '「记忆」只给你亲口对阿同说过、被长期留下的原话,从这个功能上线后开始积累;逐轮对话记录、更早的旧记忆、别的程序替你发来的话都不给。「知识库」「任务本」「长任务档案」给的是阿同写下的内容。这几项都不分话题:你聊过的财务、心境也可能在里面。介意的话设成「先问我」或「拒绝」。',
       enable: '允许外部读取',
       rulesTitle: '每个来源怎么给',
       colSource: '来源',
@@ -100,7 +100,7 @@
       intro:
         'Let other AI assistants you use yourself (Claude, for example) read what Atong has noted, read-only. Off by default. They get a few excerpts per call, never a whole document, and every read is listed below. The mood and finance dossiers are never shared.',
       memoryNote:
-        '"Memory" gives things you said, verbatim, that Atong kept long-term. Turn-by-turn transcripts and older summarized notes are not given. Knowledge, tasks and long-run files give what Atong wrote down. None of these are filtered by topic: money and mood may be in them. If that matters, set them to "Ask me" or "Deny".',
+        '"Memory" gives only what you told Atong yourself, verbatim, and that it kept long-term, starting from when this feature went live. Turn-by-turn transcripts, older memories and text sent by programs on your behalf are not given. Knowledge, tasks and long-run files give what Atong wrote down. None of these are filtered by topic: money and mood may be in them. If that matters, set them to "Ask me" or "Deny".',
       enable: 'Allow external access',
       rulesTitle: 'What each source gives',
       colSource: 'Source',

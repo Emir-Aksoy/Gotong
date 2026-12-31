@@ -284,7 +284,7 @@ export class MemoryAugmentedAgent extends LlmAgent {
 
   private async withTurnEvidence<T>(task: Task, temporal: TurnTime | undefined, work: () => Promise<T>): Promise<T> {
     const captured = !temporal || isHeartbeatPayload(task) ? null : buildTurnCapture({
-      userText: extractUserText(task), replyText: '', taskId: task.id, from: task.from,
+      userText: extractUserText(task), userUtterance: task.userUtterance, replyText: '', taskId: task.id, from: task.from,
       temporal, meta: this.captureMeta, maxChars: this.captureMaxChars,
     })
     const sources = captured ? evidenceSources({ ...captured, id: `turn:${task.id}`, ts: temporal!.observedAt }) : []
@@ -330,6 +330,7 @@ export class MemoryAugmentedAgent extends LlmAgent {
     try {
       const entry = buildTurnCapture({
         userText: extractUserText(task),
+        userUtterance: task.userUtterance,
         replyText: extractReplyText(output),
         taskId: task.id,
         from: task.from,

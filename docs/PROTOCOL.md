@@ -120,10 +120,13 @@ Sent if HELLO is accepted. Transitions both sides to `READY`.
   type: "TASK",
   recipient: ParticipantId,   // which of this connection's agents
   task: {                      // the core Task shape
-    id, from, strategy, payload, title?, deadlineMs?, createdAt
+    id, from, strategy, payload, title?, deadlineMs?, createdAt,
+    userUtterance?: true
   }
 }
 ```
+
+`userUtterance` says the payload's text is what the authenticated user in `origin.userId` just typed or said. The hub code that dispatches a chat message sets it; it is never read from a request body or from a model's tool arguments. A hub drops it on tasks arriving from a peer hub. Absent means "not the user's own words". It carries no permission.
 
 ### `RESULT` — client → server
 

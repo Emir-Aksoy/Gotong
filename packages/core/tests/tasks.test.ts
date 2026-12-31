@@ -129,6 +129,29 @@ describe('Hub.tasks() + Hub.retry() (v2.0)', () => {
     await hub.stop()
   })
 
+  it('userUtterance reaches the task only as literal true, and a retry does not inherit it', async () => {
+    const hub = Hub.inMemory()
+    await hub.start()
+    hub.register(new FlakyAgent('w', ['x']))
+    const send = (extra: Record<string, unknown>) => hub.dispatch({
+      from: 'admin',
+      strategy: { kind: 'capability', capabilities: ['x'] },
+      payload: { prompt: 'hi', userUtterance: true },
+      ...extra,
+    })
+
+    const first = await send({ userUtterance: true })
+    expect(first.kind).toBe('failed')
+    await hub.retry(first.taskId, 'admin')
+    await send({})
+    await send({ userUtterance: false })
+    await send({ userUtterance: 'yes' })
+
+    // Only the first dispatch said so; a payload key of the same name says nothing.
+    expect(hub.tasks().map((t) => t.task.userUtterance)).toEqual([true, undefined, undefined, undefined, undefined])
+    await hub.stop()
+  })
+
   it('retry throws if the task is still pending (live)', async () => {
     const hub = Hub.inMemory()
     await hub.start()

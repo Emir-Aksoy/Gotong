@@ -228,7 +228,7 @@ function findToolUse(messages: readonly LlmMessage[], name: string): Record<stri
 // ─── demo harness ─────────────────────────────────────────────────────────────
 
 function task(id: string, prompt: string): Task {
-  return { id, from: 'user:alice', strategy: { kind: 'explicit', to: 'butler' }, payload: prompt, createdAt: 1 }
+  return { id, from: 'user:alice', strategy: { kind: 'explicit', to: 'butler' }, payload: prompt, userUtterance: true, createdAt: 1 }
 }
 
 function assert(cond: unknown, msg: string): asserts cond {

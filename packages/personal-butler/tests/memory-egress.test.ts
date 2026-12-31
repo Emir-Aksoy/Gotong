@@ -2,14 +2,14 @@
  * 记忆出口的规则判定(纯函数)。要钉住的是失败方向:读不懂、缺项、没开启一律拒绝;
  * 敏感档案根本不在可设的名单上;过滤发生在召回之前。
  */
-import { deriveEdges } from '@gotong/personal-memory'
+import { deriveEdges, evidenceSources } from '@gotong/personal-memory'
 import type { MemoryEntry } from '@gotong/services-sdk'
 import { describe, expect, it } from 'vitest'
 
 import {
   checkEgressPolicyInput,
   egressPolicyOff,
-  egressMemoryEntryAllowed,
+  egressMemoryEntry,
   egressScope,
   egressSourceLabel,
   egressSources,
@@ -207,30 +207,59 @@ describe('过滤发生在召回之前', () => {
     expect(scopeLifeDomains(new Set(['life', 'memory'])).size).toBe(0)
   })
 
-  it('「记忆」只给整段都是成员原话的长期记忆:逐轮对话、旧整理条目、对不上的一律不给', () => {
+  describe('「记忆」只交长期记忆里成员直接说的原话', () => {
     const entry = (over: Record<string, unknown>): MemoryEntry => ({ id: 'm1', ts: 1, kind: 'semantic', text: '对花生过敏', ...over }) as MemoryEntry
-    const quote = (start: number, end: number, sourceId = 's1') => ({ sourceId, speaker: 'user', start, end })
+    const quote = (start: number, end: number, sourceId = 's1') => ({ sourceId, speaker: 'user', start, end, direct: true })
+    const older = (start: number, end: number, sourceId = 's0') => ({ sourceId, speaker: 'user', start, end })
     const evidence = (...sources: unknown[]) => ({ evidence: { v: 1, sources } })
 
-    expect(egressMemoryEntryAllowed(entry({ meta: evidence(quote(0, 5)) }))).toBe(true)
-    // 几段原话按换行拼成的一条。
-    expect(egressMemoryEntryAllowed(entry({ text: '对花生过敏\n住在河边', meta: evidence(quote(0, 5), quote(6, 10, 's2')) }))).toBe(true)
+    it('整条都是直接说的:原样给', () => {
+      const one = entry({ meta: { ...evidence(quote(0, 5)), importance: 4 } })
+      expect(egressMemoryEntry(one)).toEqual(one)
+      // 几段原话按换行拼成的一条。
+      const two = entry({ text: '对花生过敏\n住在河边', meta: evidence(quote(0, 5), quote(6, 10, 's2')) })
+      expect(egressMemoryEntry(two)).toEqual(two)
+    })
 
-    // 证据保全上线之前整理的旧条目:没有封装,正文可能是模型的摘要,也可能拼着阿同的回复。
-    expect(egressMemoryEntryAllowed(entry({}))).toBe(false)
-    expect(egressMemoryEntryAllowed(entry({ meta: { tier: 'fact' } }))).toBe(false)
-    // 封装读不懂、或说话人不是成员。
-    expect(egressMemoryEntryAllowed(entry({ meta: { evidence: { v: 2 } } }))).toBe(false)
-    expect(egressMemoryEntryAllowed(entry({ meta: evidence({ ...quote(0, 5), speaker: 'assistant' }) }))).toBe(false)
-    // 正文里有封装没认领的字(比如后面跟着阿同的回复)。
-    expect(egressMemoryEntryAllowed(entry({ text: '对花生过敏\n阿同:记住了', meta: evidence(quote(0, 5)) }))).toBe(false)
-    // 逐轮捕获的形状(`userSpan`)只说明其中一段是原话,换成 semantic 也不给。
-    expect(egressMemoryEntryAllowed(entry({ text: '对花生过敏\n阿同:记住了', meta: { userSpan: { v: 1, start: 0, end: 5 } } }))).toBe(false)
-    expect(egressMemoryEntryAllowed(entry({ meta: { userSpan: { v: 1, start: 0, end: 5 } } }))).toBe(false)
+    it('没有「直接说的」标记的句子不给:可能是阿同转派时自己写的', () => {
+      expect(egressMemoryEntry(entry({ meta: evidence(older(0, 5)) }))).toBeNull()
+      for (const direct of [false, 'true', 1]) {
+        expect(egressMemoryEntry(entry({ meta: evidence({ ...older(0, 5), direct }) }))).toBeNull()
+      }
+    })
 
-    // 逐轮对话、按时间的记录、以后多出来的种类:带着完整的封装也不给。
-    expect(egressMemoryEntryAllowed(entry({ kind: 'episodic', meta: evidence(quote(0, 5)) }))).toBe(false)
-    expect(egressMemoryEntryAllowed(entry({ kind: 'working', meta: evidence(quote(0, 5)) }))).toBe(false)
-    expect(egressMemoryEntryAllowed(entry({ meta: { ...evidence(quote(0, 5)), turn: true } }))).toBe(false)
+    it('新旧混在一条里:只交新的那几句,证据位置跟着新正文走', () => {
+      const text = '存款 43210 元\n对花生过敏\n负债 98765 元\n住在河边'
+      const at = (t: string) => [text.indexOf(t), text.indexOf(t) + t.length] as const
+      const mixed = entry({
+        text,
+        meta: { ...evidence(older(...at('存款 43210 元'), 'a'), quote(...at('对花生过敏'), 'b'), older(...at('负债 98765 元'), 'c'), quote(...at('住在河边'), 'd')), importance: 4 },
+      })
+      const shared = egressMemoryEntry(mixed)!
+      expect(shared).toMatchObject({ id: 'm1', ts: 1, kind: 'semantic', text: '对花生过敏\n住在河边', meta: { importance: 4 } })
+      expect(evidenceSources(shared).map((s) => [s.sourceId, s.text])).toEqual([['b', '对花生过敏'], ['d', '住在河边']])
+      expect(JSON.stringify(shared)).not.toMatch(/43210|98765/)
+    })
+
+    it('旧整理条目、封装读不懂、正文对不上:整条不给', () => {
+      // 没有封装:正文可能是模型的摘要,也可能拼着阿同的回复。
+      expect(egressMemoryEntry(entry({}))).toBeNull()
+      expect(egressMemoryEntry(entry({ meta: { tier: 'fact' } }))).toBeNull()
+      // 封装读不懂、或说话人不是成员。
+      expect(egressMemoryEntry(entry({ meta: { evidence: { v: 2 } } }))).toBeNull()
+      expect(egressMemoryEntry(entry({ meta: evidence({ ...quote(0, 5), speaker: 'assistant' }) }))).toBeNull()
+      // 正文里有封装没认领的字(比如后面跟着阿同的回复)。
+      expect(egressMemoryEntry(entry({ text: '对花生过敏\n阿同:记住了', meta: evidence(quote(0, 5)) }))).toBeNull()
+      // 逐轮捕获的形状(`userSpan`)只说明其中一段是原话,换成 semantic 也不给。
+      const userSpan = { v: 1, start: 0, end: 5, direct: true }
+      expect(egressMemoryEntry(entry({ text: '对花生过敏\n阿同:记住了', meta: { userSpan } }))).toBeNull()
+      expect(egressMemoryEntry(entry({ meta: { userSpan } }))).toBeNull()
+    })
+
+    it('逐轮对话、按时间的记录、以后多出来的种类:带着完整的封装也不给', () => {
+      expect(egressMemoryEntry(entry({ kind: 'episodic', meta: evidence(quote(0, 5)) }))).toBeNull()
+      expect(egressMemoryEntry(entry({ kind: 'working', meta: evidence(quote(0, 5)) }))).toBeNull()
+      expect(egressMemoryEntry(entry({ meta: { ...evidence(quote(0, 5)), turn: true } }))).toBeNull()
+    })
   })
 })

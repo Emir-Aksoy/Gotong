@@ -614,7 +614,7 @@ export async function handleMeRoute(
   {
     const chat = method === 'POST' ? /^\/api\/me\/agents\/([^/]+)\/chat$/.exec(path) : null
     if (chat) {
-      await handleMeChatAgent(ctx, req, res, userId, decodeURIComponent(chat[1]!))
+      await handleMeChatAgent(ctx, req, res, userId, decodeURIComponent(chat[1]!), v4.source === 'v4-session')
       return
     }
   }
@@ -2449,6 +2449,8 @@ async function handleMeChatAgent(
   res: ServerResponse,
   userId: string,
   agentId: string,
+  /** Signed-in browser, not an `aipk_` program: only then is the prompt the member's own words. */
+  inBrowser: boolean,
 ): Promise<void> {
   // Each chat is an outbound LLM call; rate-limit per-user (same machinery as
   // /me/dispatch + ①TC-ME) so a member can't loop it to hammer a provider.
@@ -2518,6 +2520,7 @@ async function handleMeChatAgent(
         strategy: { kind: 'explicit', to: agentId },
         payload: { prompt, ...(history.length > 0 ? { history } : {}), ...(extra ?? {}) },
         title: `chat — ${userId}`,
+        userUtterance: inBrowser,
       }),
       new Promise<never>((_, reject) =>
         setTimeout(() => reject(new Error('chat wait timeout')), timeoutMs),

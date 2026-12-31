@@ -943,6 +943,8 @@ export class Hub {
      * cross-org send of data a peer isn't cleared for. Omitted = no classes.
      */
     dataClasses?: readonly string[]
+    /** The payload's text is the authenticated user's own words. See `Task.userUtterance`. */
+    userUtterance?: boolean
   }): Promise<TaskResult> {
     const actor = opts.actor ? assertTaskActorContext(opts.actor) : undefined
     // Phase 10 M2 gate. Evaluated BEFORE id allocation so the task id
@@ -973,6 +975,7 @@ export class Hub {
       ...(opts.dataClasses && opts.dataClasses.length > 0
         ? { dataClasses: opts.dataClasses }
         : {}),
+      ...(opts.userUtterance === true ? { userUtterance: true as const } : {}),
       createdAt: this.now(),
     }
     this.transcript.append({ ts: task.createdAt, kind: 'task', data: task })

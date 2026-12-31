@@ -293,6 +293,7 @@ interface DispatchInput {
   strategy: { kind: 'explicit'; to: string }
   payload: unknown
   title: string
+  userUtterance?: true
 }
 
 class MiniHub {
@@ -319,6 +320,7 @@ class MiniHub {
       strategy: input.strategy,
       payload: input.payload,
       title: input.title,
+      ...(input.userUtterance ? { userUtterance: input.userUtterance } : {}),
       createdAt: now(),
     }
     const parent = readLongRunChildMarker(input.payload)
@@ -437,6 +439,7 @@ function memberSays(hub: MiniHub, text: string): Promise<TaskResult> {
     strategy: { kind: 'explicit', to: BUTLER },
     payload: { prompt: text },
     title: '成员消息',
+    userUtterance: true,
   })
 }
 
