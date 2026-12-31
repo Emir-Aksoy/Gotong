@@ -128,21 +128,20 @@ function readState(raw: unknown): EgressState {
 }
 
 /**
- * 规则变了之后,不再是「先问」的来源上的窗口和待批都作废。返回有没有改动。
+ * 除了 `keep` 认可的来源,窗口和待批都作废。返回有没有改动。
  * 冷却和当天次数不动:它们只会让访问更少。
  */
-function voidLapsedAsks(state: EgressState, policy: EgressPolicy): boolean {
-  const stillAsk = (source: string): boolean => egressVerdict(policy, source) === 'ask'
+function voidAsksExcept(state: EgressState, keep: (source: string) => boolean): boolean {
   let dirty = false
   for (const [key, row] of Object.entries(state.windows)) {
     for (const source of Object.keys(row)) {
-      if (stillAsk(source)) continue
+      if (keep(source)) continue
       delete row[source]
       dirty = true
     }
     if (Object.keys(row).length === 0) delete state.windows[key]
   }
-  const kept = state.pending.filter((p) => stillAsk(p.source))
+  const kept = state.pending.filter((p) => keep(p.source))
   if (kept.length !== state.pending.length) {
     state.pending = kept
     dirty = true
@@ -210,26 +209,38 @@ export class EgressStore {
   /**
    * 校验通过才落盘;不通过原样返回原因,盘上的规则不变。
    *
-   * 落盘之前先把不再是「先问」的来源上的窗口和待批作废(总开关关掉 ⇒ 全部作废)。否则成员
-   * 同意之后改成拒绝、半小时内又改回先问,那个窗口会原样复活——对方不用再申请就能读。
-   * 先清再写:中途失败时窗口已经没了而规则还是旧的,是更少的访问。
+   * 只有保存前后**都**是「先问」的来源,上面的窗口和待批才留着,其余作废(总开关关掉 ⇒ 全部
+   * 作废)。否则成员同意之后改成拒绝、半小时内又改回先问,那个窗口会原样复活——对方不用再申请
+   * 就能读。两头都查,是因为离开「先问」那次的清理可能没写成。
+   *
+   * 清理写不成时:没有来源要新变成「先问」就照样保存规则——成员要关掉出口,不能被一个状态文件
+   * 挡住,旧窗口在非「先问」的来源上不起作用,下次变回「先问」时还会再清一遍。有来源要新变成
+   * 「先问」就不保存、抛出:那时留着旧窗口等于替成员放行。
    */
   async savePolicy(userId: string, raw: unknown): Promise<EgressPolicyCheck> {
     const checked = checkEgressPolicyInput(raw)
     if (!checked.ok) return checked
     await this.serial(userId, async () => {
-      let state: EgressState
-      let dirty: boolean
+      const before = await this.readPolicy(userId)
+      const isAsk = (policy: EgressPolicy, source: string): boolean => egressVerdict(policy, source) === 'ask'
+      const opensAsk = Object.keys(checked.policy.sources).some((s) => isAsk(checked.policy, s) && !isAsk(before, s))
       try {
-        state = await this.loadState(userId)
-        dirty = voidLapsedAsks(state, checked.policy)
+        let state: EgressState
+        let dirty: boolean
+        try {
+          state = await this.loadState(userId)
+          dirty = voidAsksExcept(state, (s) => isAsk(before, s) && isAsk(checked.policy, s))
+        } catch (err) {
+          // 状态读不出来:成员正在明确地重设规则,借这一步把它重置成空(没有窗口、没有待批)。
+          this.logger.warn('memory egress: state unreadable on policy save, reset', { userId, err: String(err) })
+          state = emptyEgressState()
+          dirty = true
+        }
+        if (dirty) await this.writeJson(userId, 'state.json', state)
       } catch (err) {
-        // 状态读不出来:成员正在明确地重设规则,借这一步把它重置成空(没有窗口、没有待批)。
-        this.logger.warn('memory egress: state unreadable on policy save, reset', { userId, err: String(err) })
-        state = emptyEgressState()
-        dirty = true
+        if (opensAsk) throw err
+        this.logger.warn('memory egress: could not clear windows on policy save', { userId, err: String(err) })
       }
-      if (dirty) await this.writeJson(userId, 'state.json', state)
       await this.writeJson(userId, 'policy.json', checked.policy)
     })
     return checked

@@ -18,6 +18,7 @@ import { join } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 
 import type { Logger } from '@gotong/core'
+import { buildTurnCapture, consolidateTiered } from '@gotong/personal-memory'
 import {
   MemoryAccessToolset,
   egressMemoryEntryAllowed,
@@ -44,6 +45,7 @@ import {
 import { EGRESS_LOG_ID_CHARS, EGRESS_LOG_ROTATE_BYTES, EgressStore, type EgressLogRow } from '../src/memory-egress-store.js'
 import { buildButlerMemoryNetProvider } from '../src/personal-butler-memory-net.js'
 import { openButlerMemory } from '../src/personal-butler-memory.js'
+import { quoted } from './memory-egress-fixtures.js'
 
 const silentLogger: Logger = {
   debug() {},
@@ -110,8 +112,8 @@ describe('MemoryEgressService', () => {
    */
   async function seed(userId: string, opts: { knowledge?: boolean } = {}): Promise<void> {
     const memory = openButlerMemory({ rootDir: memoryRoot, userId, logger: silentLogger })
-    await memory.remember({ kind: 'semantic', text: '咖啡机出水慢,上次是滤网堵了' })
-    await memory.remember({ kind: 'semantic', text: '店里的租金每月八千' })
+    await memory.remember(quoted('咖啡机出水慢,上次是滤网堵了'))
+    await memory.remember(quoted('店里的租金每月八千'))
     await memory.remember({ kind: 'episodic', text: TURN_TEXT, meta: { turn: true } })
     if (opts.knowledge !== false) {
       const kb = openKnowledgeLibrary({ dir: join(userDir(userId), 'knowledge'), logger: silentLogger })
@@ -221,7 +223,7 @@ describe('MemoryEgressService', () => {
       await seed('alice', { knowledge: false })
       const memory = openButlerMemory({ rootDir: memoryRoot, userId: 'alice', logger: silentLogger })
       for (const detail of ['换过一次水泵', '除垢后好了两周', '师傅说要换密封圈']) {
-        await memory.remember({ kind: 'semantic', text: `咖啡机出水慢:${detail}` })
+        await memory.remember(quoted(`咖啡机出水慢:${detail}`))
       }
       await allow('alice', { memory: 'allow', task: 'allow', knowledge: 'allow' })
       const queries = ['咖啡机出水慢', '租金', '滤网 水垢']
@@ -262,7 +264,7 @@ describe('MemoryEgressService', () => {
       expect(new Set(stores)).toEqual(new Set(['memory']))
     })
 
-    it('放行记忆只给整理后留下的长期记忆:逐轮对话记录搜不到、读不到', async () => {
+    it('放行记忆只给整段都是成员原话的长期记忆:逐轮对话记录搜不到、读不到', async () => {
       await seed('alice')
       await allow('alice', { memory: 'allow' })
       // 阳性对照:这轮对话原文确实在记忆里,阿同自己搜得到。
@@ -277,12 +279,64 @@ describe('MemoryEgressService', () => {
       expect(hits(await svc.search(alice, { query: '租金' })).map((h) => h.store)).toContain('memory')
     })
 
+    it('走真实的整理流程:新对话整理出的原话给;证据保全上线前的旧对话整理出的条目不给', async () => {
+      const memory = openButlerMemory({ rootDir: memoryRoot, userId: 'alice', logger: silentLogger })
+      // 旧格式:没有记下成员原话的位置。整理时模型看得到阿同的回复;模型输出读不懂时还会直接拼原文。
+      for (let i = 0; i < 12; i++) {
+        await memory.remember({ kind: 'episodic', text: `User: 我还有多少存款 ${i}\nAssistant: 你的存款是 43210 元`, meta: { turn: true } })
+      }
+      const legacy = await consolidateTiered({ memory, force: true, keepRecent: 0, summarize: async () => '成员的存款是 43210 元' })
+      // 夹具自检:旧对话确实整理出了一条带着阿同回复内容的长期记忆,阿同自己搜得到。
+      expect(legacy!.digests.some((d) => d.entry.kind === 'semantic' && d.entry.text.includes('43210'))).toBe(true)
+      expect((await butlerSearch('存款')).some((h) => h.excerpt.includes('43210'))).toBe(true)
+
+      // 新格式:捕获时记下了成员原话的位置,整理只保留原话。
+      for (let i = 0; i < 12; i++) {
+        await memory.remember(buildTurnCapture({ userText: `二号店想开在河边 ${i}`, replyText: '河边那间月租 98765 元' })!)
+      }
+      const fresh = await consolidateTiered({ memory, force: true, keepRecent: 0, summarize: async () => '不该被用到的摘要' })
+      expect(fresh!.digests.length).toBeGreaterThan(0)
+
+      await allow('alice', { memory: 'allow' })
+      const old = ok(await svc.search(alice, { query: '存款' })) as unknown as SearchPayload
+      expect(JSON.stringify(old)).not.toContain('43210')
+      const recent = hits(await svc.search(alice, { query: '二号店 河边' }))
+      expect(recent.length).toBeGreaterThan(0)
+      for (const h of recent) {
+        const page = JSON.stringify(ok(await svc.read(alice, { id: h.id, revision: h.revision })))
+        expect(page).toContain('二号店想开在河边')
+        expect(page).not.toContain('98765')
+      }
+    })
+
+    it('排队期间成员改成拒绝:还没开始的读取不再交出内容', async () => {
+      await seed('alice')
+      await allow('alice', { memory: 'allow', knowledge: 'allow' })
+      const found = hits(await svc.search(alice, { query: '咖啡机出水慢 租金' }))
+      let saved = false
+      const finished: { afterSave: boolean; code: string }[] = []
+      const reads = Array.from({ length: 20 }, (_, i) => {
+        const h = found[i % found.length]!
+        return svc.read(alice, { id: h.id, revision: h.revision }).then((r) => finished.push({ afterSave: saved, code: r.ok ? 'ok' : r.code }))
+      })
+      // 等第一次读取真的交出了内容再改规则,这样改的时候队伍里一定还有没开始的。
+      await Promise.race(reads)
+      await allow('alice', { memory: 'deny', knowledge: 'deny' })
+      saved = true
+      await Promise.all(reads)
+      expect(finished[0]).toEqual({ afterSave: false, code: 'ok' })
+      // 保存那一刻正在进行的那一次可能还会交出,之后开始的都不会。
+      const after = finished.filter((f) => f.afterSave)
+      expect(after.length).toBeGreaterThan(5)
+      expect(after.filter((f) => f.code === 'ok').length).toBeLessThanOrEqual(1)
+    })
+
     it('逐轮对话记录不影响别的命中:与记忆里根本没有它们时逐条相同', async () => {
       await seed('alice')
       await allow('alice', { memory: 'allow' })
       const memory = openButlerMemory({ rootDir: memoryRoot, userId: 'alice', logger: silentLogger })
       for (const detail of ['换过一次水泵', '除垢后好了两周', '师傅说要换密封圈']) {
-        await memory.remember({ kind: 'semantic', text: `咖啡机出水慢:${detail}` })
+        await memory.remember(quoted(`咖啡机出水慢:${detail}`))
       }
       const queries = ['咖啡机出水慢', '租金', '滤网 水垢']
       const before: string[][] = []
@@ -379,7 +433,7 @@ describe('MemoryEgressService', () => {
     it('钥匙只读得到它主人的内容', async () => {
       await seed('alice')
       const bobMemory = openButlerMemory({ rootDir: memoryRoot, userId: 'bob', logger: silentLogger })
-      await bobMemory.remember({ kind: 'semantic', text: '鲍勃的保险箱密码提示是猫的名字' })
+      await bobMemory.remember(quoted('鲍勃的保险箱密码提示是猫的名字'))
       await allow('alice', { memory: 'allow' })
       await allow('bob', { memory: 'allow' })
       expect(hits(await svc.search(alice, { query: '保险箱密码' }))).toEqual([])
@@ -389,7 +443,7 @@ describe('MemoryEgressService', () => {
     })
   })
 
-  it('全部放行时,命中与阿同自己在同一批内容(不含逐轮对话记录)上的 search_memory 一致', async () => {
+  it('全部放行时,命中与阿同自己在同一批内容(「记忆」只含成员原话)上的 search_memory 一致', async () => {
     await seed('alice')
     await allow('alice', Object.fromEntries(['memory', 'knowledge', 'task', 'dossier', 'life:health', 'life:career', 'life:decisions'].map((s) => [s, 'allow'])))
     const queries = ['咖啡机出水慢', '租金', '右膝疼', '二号店选址', '滤网']
@@ -402,7 +456,7 @@ describe('MemoryEgressService', () => {
     const butler = new MemoryAccessToolset({
       net: buildButlerMemoryNetProvider({
         userId: 'alice',
-        // 出口不给逐轮对话,对照组也拿掉它;「确实被拿掉了」由上面单独的用例守。
+        // 出口的「记忆」只给成员原话,对照组也用同一条过滤;「确实被拿掉了」由上面单独的用例守。
         recallIndex: {
           allEntries: async () => (await index.allEntries()).filter(egressMemoryEntryAllowed),
           assertUsable: () => index.assertUsable(),
@@ -535,8 +589,9 @@ describe('MemoryEgressService', () => {
       let refused = 0
       for (let i = 0; i < cap + 200; i++) {
         clock += 2100 // 每分钟不到 30 次,只撞每日额度
-        // 用对方能造出的最大的一行:问题写满,全是四字节的字。
-        const r = await svc.search(alice, { query: `${'😀'.repeat(480)}${i}` })
+        // 用对方能造出的最大的一行:问题写满汉字。记录按 200 个码元截短,汉字每个码元 3 字节,
+        // 比表情(两个码元 4 字节)更占地方。
+        const r = await svc.search(alice, { query: `${'长'.repeat(480)}${i}` })
         if (!r.ok) {
           expect(r.code).toBe('budget_exhausted')
           refused++
@@ -703,14 +758,17 @@ describe('MemoryEgressService', () => {
       await seed('alice')
       let release!: () => void
       const gate = new Promise<void>((resolve) => { release = resolve })
+      let slow = false
       class SlowStore extends EgressStore {
         override async readPolicy(userId: string) {
-          await gate
+          if (slow) await gate
           return super.readPolicy(userId)
         }
       }
       const store = new SlowStore({ rootDir: egressRoot, logger: silentLogger, now })
       await store.savePolicy('alice', { enabled: true, sources: { memory: 'allow' } })
+      // 保存规则也要读旧规则,所以存好之后才放慢。
+      slow = true
       svc = new MemoryEgressService({ memoryRoot, userActivity: activity, logger: silentLogger, now, store })
       const inFlight = svc.search(alice, { query: '租金' })
       await new Promise((r) => setTimeout(r, 20))

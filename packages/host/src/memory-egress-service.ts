@@ -325,7 +325,8 @@ export class MemoryEgressService {
     try {
       outcome = await this.userActivity.run(caller.userId, async () => {
         this.ensureRegistered(caller.userId)
-        return work(await this.scope(caller))
+        // 规则在**轮到这一次**时才读:排队期间成员改成了拒绝,还没开始的读取就不该再交出内容。
+        return this.serial(caller.userId, async () => work(await this.scope(caller)))
       })
     } catch (err) {
       // 成员被隔离、或读取中途出错:都不交内容。日志里不放问题和记忆正文。
@@ -377,9 +378,7 @@ export class MemoryEgressService {
       budget: new MemoryReadBudget(),
       now: this.now,
     })
-    const result = await this.serial(userId, () =>
-      access.runForTask({ id: randomUUID(), from: 'memory-egress' }, () => access.callTool(tool, args)),
-    )
+    const result = await access.runForTask({ id: randomUUID(), from: 'memory-egress' }, () => access.callTool(tool, args))
     const first = result.content[0] as { type?: unknown; text?: unknown } | undefined
     const text = first?.type === 'text' && typeof first.text === 'string' ? first.text : ''
     // 工具集把一切失败都收成 isError 文本(屏障、版本不符、读不到)。对外不区分:都是「拿不到」。
@@ -393,6 +392,8 @@ export class MemoryEgressService {
    * 读取同时进行时,先开始的那次发现代数变了就放弃,对外成了「条目已变更或删除」——一个错误的
    * 事实,还白扣一次额度。外部助手搜完并行读几条命中是很自然的用法。排队之后每次读取各自
    * 建网、各自核对,互不打断;每分钟最多三十次调用,排队的代价可以忽略。
+   *
+   * 只在 `guarded` 里、`userActivity.run` 的里面调一次。不能嵌套:里层等的正是外层结束。
    */
   private serial<T>(userId: string, work: () => Promise<T>): Promise<T> {
     const prev = this.reads.get(userId) ?? Promise.resolve()
@@ -440,7 +441,7 @@ export class MemoryEgressService {
     const has = (s: string): boolean => (stores as readonly string[]).includes(s)
     provider = buildButlerMemoryNetProvider({
       userId,
-      // 记忆放行时只交整理后留下的长期记忆,逐轮对话在建网之前就滤掉(见 `egressMemoryEntryAllowed`)。
+      // 记忆放行时只交整段都是成员原话的长期记忆,其余在建网之前就滤掉(见 `egressMemoryEntryAllowed`)。
       // 不放行时交一个空的条目来源:屏障照查(成员被隔离时仍然拒绝),但不读记忆文件。
       recallIndex: {
         allEntries: async () => (has('memory') ? (await stack.index.allEntries()).filter(egressMemoryEntryAllowed) : []),

@@ -30,6 +30,7 @@ import {
 } from '../src/memory-egress-approval.js'
 import { EGRESS_DAILY_BYTES, EGRESS_MIN_CALL_BYTES, MemoryEgressService, type EgressCaller } from '../src/memory-egress-service.js'
 import { openButlerMemory } from '../src/personal-butler-memory.js'
+import { quoted } from './memory-egress-fixtures.js'
 
 const silent = { debug() {}, info() {}, warn() {}, error() {}, child() { return silent } }
 
@@ -151,7 +152,7 @@ describe('记忆出口:先问', () => {
     pushes = []
     resolved = []
 
-    await openButlerMemory({ rootDir: memoryRoot, userId: mia, logger: silent }).remember({ kind: 'semantic', text: MEMORY_FACT })
+    await openButlerMemory({ rootDir: memoryRoot, userId: mia, logger: silent }).remember(quoted(MEMORY_FACT))
     await openKnowledgeLibrary({ dir: join(memoryRoot, 'user', mia, 'knowledge'), logger: silent }).write(
       'lease.md',
       '# 租约\n\n店面租金按季度付,押金两个月。',
@@ -276,9 +277,10 @@ describe('记忆出口:先问', () => {
     expect(await storesHit()).toEqual(['knowledge', 'memory'])
 
     await policy({ memory: 'allow', knowledge: 'deny' })
+    // 改成拒绝的当下就清掉,不是等改回来才清。
+    expect((await service.store.readState(mia)).windows).toEqual({})
     await policy({ memory: 'allow', knowledge: 'ask' })
     expect((await search()).sources).toEqual({ available: ['memory'], requestable: ['knowledge'] })
-    expect((await service.store.readState(mia)).windows).toEqual({})
 
     // 重新申请、同意,再关掉总开关又打开。
     expect(await ask('knowledge')).toMatchObject({ status: 'pending' })
@@ -304,6 +306,50 @@ describe('记忆出口:先问', () => {
     expect(pushes.at(-1)!.text).toBe('外部助手「Claude」想读你的知识库——这条申请已失效,这次没有放行。需要的话让它重新申请。')
     // 改回「先问」也不会凭那次同意放行。
     await policy({ memory: 'allow', knowledge: 'ask' })
+    expect(await storesHit()).toEqual(['memory'])
+  })
+
+  it('等待期间成员直接把来源改成了「放行」,再点同意:对方已经能读,不说「没有放行」', async () => {
+    await policy({ memory: 'allow', knowledge: 'ask' })
+    await ask('knowledge')
+    const shortCode = await code()
+    await policy({ memory: 'allow', knowledge: 'allow' })
+    const before = pushes.length
+    await bridge.say(`/approve ${shortCode}`)
+    expect(pushes.length).toBe(before)
+    expect((await outcomes()).at(-1)).toBe('ask_granted')
+    expect(await storesHit()).toEqual(['knowledge', 'memory'])
+    // 没有留下窗口:以后改回「先问」要重新申请。
+    expect((await service.store.readState(mia)).windows).toEqual({})
+    await policy({ memory: 'allow', knowledge: 'ask' })
+    expect(await storesHit()).toEqual(['memory'])
+  })
+
+  it('状态文件写不进去:成员仍关得掉出口;旧窗口不会借机复活', async () => {
+    await policy({ memory: 'allow', knowledge: 'ask' })
+    await ask('knowledge')
+    await bridge.say(`/approve ${await code()}`)
+    expect(await storesHit()).toEqual(['knowledge', 'memory'])
+
+    // 只让 state.json 写失败,policy.json 照常。
+    const store = service.store as unknown as { writeJson(userId: string, name: string, value: unknown): Promise<void> }
+    const real = store.writeJson.bind(service.store)
+    store.writeJson = async (userId, name, value) => {
+      if (name === 'state.json') throw new Error('EIO: state.json')
+      return real(userId, name, value)
+    }
+    await policy({ memory: 'allow', knowledge: 'deny' })
+    expect((await service.readPolicy(mia)).sources.knowledge).toBe('deny')
+    expect(await storesHit()).toEqual(['memory'])
+    // 夹具自检:旧窗口确实还留在盘上。
+    expect(Object.keys((await service.store.readState(mia)).windows)).toHaveLength(1)
+    // 清不掉旧窗口时,不许把来源变回「先问」:那等于替成员放行。规则维持拒绝。
+    await expect(policy({ memory: 'allow', knowledge: 'ask' })).rejects.toThrow('EIO')
+    expect((await service.readPolicy(mia)).sources.knowledge).toBe('deny')
+    // 盘恢复之后再改回「先问」:旧窗口在这一步清掉,要重新申请。
+    store.writeJson = real
+    await policy({ memory: 'allow', knowledge: 'ask' })
+    expect((await service.store.readState(mia)).windows).toEqual({})
     expect(await storesHit()).toEqual(['memory'])
   })
 

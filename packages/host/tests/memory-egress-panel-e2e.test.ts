@@ -23,6 +23,7 @@ import { HostInboxService } from '../src/inbox-service.js'
 import { EgressStore } from '../src/memory-egress-store.js'
 import { buildMemoryEgressSurfaces } from '../src/memory-egress-wiring.js'
 import { openButlerMemory } from '../src/personal-butler-memory.js'
+import { quoted } from './memory-egress-fixtures.js'
 
 const silent = { debug() {}, info() {}, warn() {}, error() {}, child() { return silent } }
 
@@ -137,7 +138,7 @@ describe('记忆出口:成员自助面板(端到端)', () => {
     identity.setPassword(ownerId, 'owner-strong-password-12')
     const miaId = identity.createUser({ email: 'mia@team.test', displayName: 'Mia', password: 'mia-strong-password', role: 'member' }).id
     const noahId = identity.createUser({ email: 'noah@team.test', displayName: 'Noah', password: 'noah-strong-password', role: 'member' }).id
-    await openButlerMemory({ rootDir: memoryRoot, userId: miaId, logger: silent }).remember({ kind: 'semantic', text: '米娅的店租金每月八千' })
+    await openButlerMemory({ rootDir: memoryRoot, userId: miaId, logger: silent }).remember(quoted('米娅的店租金每月八千'))
 
     const inbox = new FileInboxStore(tmp)
     inbox.ensureDirs()

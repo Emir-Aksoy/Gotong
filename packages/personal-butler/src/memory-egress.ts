@@ -18,7 +18,8 @@
  * 给({@link egressScope} 的 `open`),这里不管时间。
  */
 
-import { deriveEdges } from '@gotong/personal-memory'
+import { deriveEdges, evidenceSources } from '@gotong/personal-memory'
+import type { MemoryEntry } from '@gotong/services-sdk'
 import { LIFE_SEARCH_STORE, type LifeSearchNode } from './life-search.js'
 import { LIFE_DOMAIN_TEMPLATES } from './life-templates.js'
 import type { MemoryNet, MemoryStore } from './memory-net.js'
@@ -165,21 +166,24 @@ export function scopeMemoryNet(net: MemoryNet, searchable: ReadonlySet<string>):
 }
 
 /**
- * 「记忆」这个来源里,哪些条目可以交出去:只有阿同整理后留下的长期记忆(`semantic`)。
+ * 「记忆」这个来源里,哪些条目可以交出去:只有**整段都是成员原话**的长期记忆。
  *
- * 按时间记下的逐轮对话(`episodic`)不给。那里面成员的话和**阿同的回复**逐字记着,交出去就等于
- * 交出对话记录;而且是敏感档案的旁路:成员问过财务或心境,阿同照着档案答出来的那一轮就在里面。
- * 写成「只认 semantic」而不是「排除 episodic」,以后多出别的种类也默认不给。`meta.turn` 是对话
- * 捕获自己打的标记,多查一道。
+ * 要同时满足三条:
+ *   - `kind` 是 `semantic`。按时间记下的逐轮对话(`episodic`)不给:那里面阿同的回复也逐字记着,
+ *     交出去就等于交出对话记录,还是敏感档案的旁路(阿同照着财务档案答出来的那一轮就在里面)。
+ *     写成「只认 semantic」,以后多出别的种类也默认不给。
+ *   - 带证据封装(`meta.evidence`,整理和 `remember` 写长期记忆时由 `packEvidence` 产生)。
+ *     没有封装的 `semantic` 是证据保全上线(2026-09)之前整理的旧条目,正文可能是模型写的摘要,
+ *     也可能直接拼着「用户 / 阿同」两边的话,分不出来,所以一律不给。
+ *   - 封装里的原话拼起来恰好是整段正文。正文里多出封装没认领的字,就不是纯粹的成员原话。
  *
- * 管不到的:整理时保留的是**成员的原话**(见 `personal-memory` 的 `packEvidence`),所以长期记忆里
- * 有成员逐字说过的话,包括他主动聊起的财务和心境。这一层按档案分不开,只能在面板和文档里如实
- * 告诉成员。
+ * 管不到的:原话里有成员主动聊起的财务和心境。这一层按档案分不开,只能在面板和文档里如实说。
  */
-export function egressMemoryEntryAllowed(entry: { readonly kind?: unknown; readonly meta?: unknown }): boolean {
-  if (entry.kind !== 'semantic') return false
-  const meta = entry.meta
-  return !(typeof meta === 'object' && meta !== null && (meta as { turn?: unknown }).turn === true)
+export function egressMemoryEntryAllowed(entry: MemoryEntry): boolean {
+  if (entry.kind !== 'semantic' || entry.meta?.turn === true) return false
+  if (!Object.hasOwn(entry.meta ?? {}, 'evidence')) return false
+  const quotes = evidenceSources(entry)
+  return quotes.length > 0 && quotes.map((q) => q.text).join('\n') === entry.text
 }
 
 /** 范围里放行了哪几本生活档案(档案 id,不带前缀)。列举档案时只读这几本。 */

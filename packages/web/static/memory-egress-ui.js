@@ -22,7 +22,7 @@
       intro:
         '让你自己在用的其他 AI 助手(比如 Claude)只读地查阿同记下的东西。默认关闭。对方每次只拿得到几段摘录,拿不到整本;每一次读取都记在下面。心境和财务档案永远不对外提供。',
       memoryNote:
-        '「记忆」给的是阿同整理后留下的长期记忆,里面很多就是你说过的原话;不给的是逐轮对话记录和阿同的回复。你聊过的事——包括财务、心境——如果被记成了长期记忆,也在这一项里。介意的话把「记忆」设成「先问我」或「拒绝」。',
+        '「记忆」给的是阿同留下的、你说过的原话;逐轮对话记录和较早整理的旧记忆不给。「知识库」「任务本」「长任务档案」给的是阿同写下的内容。这几项都不分话题:你聊过的财务、心境也可能在里面。介意的话设成「先问我」或「拒绝」。',
       enable: '允许外部读取',
       rulesTitle: '每个来源怎么给',
       colSource: '来源',
@@ -100,7 +100,7 @@
       intro:
         'Let other AI assistants you use yourself (Claude, for example) read what Atong has noted, read-only. Off by default. They get a few excerpts per call, never a whole document, and every read is listed below. The mood and finance dossiers are never shared.',
       memoryNote:
-        '"Memory" gives the long-term notes Atong has kept, and many of them are your own words, verbatim. Turn-by-turn transcripts and Atong\'s replies are not given. Things you talked about — money and mood included — are in here too if they were kept. If that matters, set Memory to "Ask me" or "Deny".',
+        '"Memory" gives things you said, verbatim, that Atong kept long-term. Turn-by-turn transcripts and older summarized notes are not given. Knowledge, tasks and long-run files give what Atong wrote down. None of these are filtered by topic: money and mood may be in them. If that matters, set them to "Ask me" or "Deny".',
       enable: 'Allow external access',
       rulesTitle: 'What each source gives',
       colSource: 'Source',
@@ -219,7 +219,7 @@
     for (const s of overview.sources) draft.sources[s.id] = s.verdict
   }
 
-  // keepDraft:钥匙操作之后重读总览,但成员在规则表上还没保存的改动要留着。
+  // keepDraft:钥匙操作、刷新记录之后重读总览,但成员在规则表上还没保存的改动要留着。
   async function load(keepDraft) {
     const el = host()
     if (!el) return
@@ -390,7 +390,7 @@
       : h('p', { class: 'me-meta', text: t.noLog })
     return [
       h('h3', { class: 'me-meta', text: t.logTitle }),
-      h('button', { type: 'button', class: 'me-secondary-btn', text: t.refresh, on: { click: () => load() } }),
+      h('button', { type: 'button', class: 'me-secondary-btn', text: t.refresh, on: { click: () => load(true) } }),
       h('div', { class: 'egress-log-wrap' }, [table]),
     ]
   }

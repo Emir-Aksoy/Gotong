@@ -25,6 +25,7 @@ import { EGRESS_AUTH_FAILS_PER_MINUTE, MemoryEgressServer } from '../src/memory-
 import { MemoryEgressService } from '../src/memory-egress-service.js'
 import { buildMemoryEgressSurfaces } from '../src/memory-egress-wiring.js'
 import { openButlerMemory } from '../src/personal-butler-memory.js'
+import { quoted } from './memory-egress-fixtures.js'
 
 const silent = { debug() {}, info() {}, warn() {}, error() {}, child() { return silent } }
 
@@ -96,7 +97,7 @@ describe('记忆出口 MCP 端点(端到端)', () => {
     memoryRoot = join(tmp, 'butler', 'memory')
     for (const [userId, fact] of [[mia, '米娅的店租金每月八千'], [noah, '诺亚的车停在三号车位']] as const) {
       const memory = openButlerMemory({ rootDir: memoryRoot, userId, logger: silent })
-      await memory.remember({ kind: 'semantic', text: fact })
+      await memory.remember(quoted(fact))
     }
     const kb = openKnowledgeLibrary({ dir: join(memoryRoot, 'user', mia, 'knowledge'), logger: silent })
     await kb.write('lease.md', `# 租约\n\n租金按季度付。${'合同条款逐条记录在这里,包括押金、违约金和续租条件。'.repeat(120)}`)

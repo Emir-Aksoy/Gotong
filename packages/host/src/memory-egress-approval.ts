@@ -324,11 +324,12 @@ export class MemoryEgressApproval implements Participant, EgressAccessRequester 
     const byOwner = item?.userId === payload.userId
     // 等待期间情况可能变了:来源不再是「先问」(改成拒绝、关了总开关),或钥匙被吊销、过期了。
     // 这时再开窗口没有意义,还会让成员以为对方能读了——按「已失效」办,并告诉成员。
-    const stillAsk = egressVerdict(await this.opts.service.readPolicy(payload.userId), payload.source) === 'ask'
+    const verdict = egressVerdict(await this.opts.service.readPolicy(payload.userId), payload.source)
+    const stillAsk = verdict === 'ask'
     const keyAlive = this.opts.keyActive?.(payload.userId, key) ?? true
 
     type Outcome = 'granted' | 'denied' | 'expired' | 'not_owner' | 'void'
-    const outcome = await this.opts.service.store.updateState<Outcome>(payload.userId, (s) => {
+    const settled = await this.opts.service.store.updateState<Outcome>(payload.userId, (s) => {
       const at = s.pending.findIndex((p) => p.itemId === task.id && p.key === key && p.source === payload.source)
       // 状态里没有这条待批 ⇒ 不是从 `request()` 来的,或已经随规则变动、钥匙吊销清掉了。什么都不开。
       if (at < 0) return { write: false, result: 'void' }
@@ -346,6 +347,9 @@ export class MemoryEgressApproval implements Participant, EgressAccessRequester 
       this.opts.logger.warn('memory egress ask: state unreadable on resume', { userId: payload.userId, err: String(err) })
       return 'void'
     })
+    // 等待期间成员直接把来源改成了「放行」:窗口不用开,对方本来就能读。这时说「没有放行」是错的。
+    const outcome =
+      settled === 'void' && decision.approved && byOwner && keyAlive && verdict === 'allow' ? 'already_allowed' : settled
 
     await this.opts.service.store.appendLog(payload.userId, {
       key,
@@ -353,10 +357,10 @@ export class MemoryEgressApproval implements Participant, EgressAccessRequester 
       tool: TOOL,
       sources: [payload.source],
       bytes: 0,
-      outcome: outcome === 'granted' ? 'approved' : outcome,
+      outcome: outcome === 'granted' ? 'approved' : outcome === 'already_allowed' ? 'ask_granted' : outcome,
     })
     // 成员点了同意却没有放行:必须让他知道,否则他会以为对方已经能读了。
-    if (decision.approved && outcome !== 'granted') {
+    if (decision.approved && outcome !== 'granted' && outcome !== 'already_allowed') {
       await this.notify(
         payload.userId,
         egressAskLapsedNotice(payload.label, payload.source, outcome === 'expired' ? 'expired' : 'void'),
@@ -366,7 +370,7 @@ export class MemoryEgressApproval implements Participant, EgressAccessRequester 
       kind: 'ok',
       taskId: task.id,
       by: this.id,
-      output: { granted: outcome === 'granted', outcome },
+      output: { granted: outcome === 'granted' || outcome === 'already_allowed', outcome },
       ts: now,
     }
   }
