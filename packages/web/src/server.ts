@@ -107,6 +107,7 @@ import { handleSamlRoute, type SamlLoginSurface } from './saml-routes.js'
 import { handleSamlAdminRoute, type SamlProviderAdminSurface } from './saml-admin-routes.js'
 import { handleA2aAdminRoute, type A2aAgentAdminSurface } from './a2a-admin-routes.js'
 import { handleMemoryEgressRoute, type MemoryEgressSurface } from './memory-egress-routes.js'
+import type { MeEgressSurface } from './me-egress-routes.js'
 import { handleSettingRoute, type SettingOpsSurface } from './setting-routes.js'
 import {
   handleWorkflowScheduleRoute,
@@ -378,6 +379,7 @@ export function serveWeb(hub: Hub, opts: WebServerOptions = {}): Promise<WebServ
     nativePush: opts.nativePush,
     devices: opts.devices,
     meExchange: opts.meExchange,
+    meEgress: opts.meEgress,
     setKeyLink: opts.setKeyLink,
     deviceClaimLimiter,
     setKeyLinkLimiter,
@@ -584,6 +586,7 @@ interface HandlerCtx {
   devices: MeDeviceSurface | undefined
   /** EXCH-M1 — envelope import/export; absent → probe {available:false}, POSTs 503. */
   meExchange: MeExchangeSurface | undefined
+  meEgress: MeEgressSurface | undefined
   /** HANDS-M3b — see WebServerOptions.setKeyLink doc above. */
   setKeyLink: SetKeyLinkSurface | undefined
   /** SHELL-M1 — per-IP budget for the PUBLIC pairing-code claim endpoint. */
@@ -1292,6 +1295,7 @@ async function handle(
         nativePush: ctx.nativePush,
         devices: ctx.devices,
         meExchange: ctx.meExchange,
+        meEgress: ctx.meEgress,
         // SHELL-M1 — the pairing QR encodes the address the member reached us
         // on, so it needs the same proxy-trust switch the agent card uses.
         trustProxy: ctx.trustProxy,

@@ -62,6 +62,7 @@
          that lazy-activates on <body data-active-tab="panel"> and renders
          GET /api/me/panel into #sdui-panel. -->
     <script src="/sdui-ui.js" defer></script>
+    <script src="/memory-egress-ui.js" defer></script>
   </head>
   <body class="admin">
     <header class="site-header">
@@ -588,6 +589,12 @@
         <h3 class="me-meta" data-i18n="meButlerMemRecent">最近记下的</h3>
         <div id="me-butler-mem-recent" class="me-agents-list"></div>
       </div>
+
+      <!-- 记忆出口 — 「外部读取」:成员让自己用的其他 AI 助手只读地查阿同的记忆。
+           空壳,由 /memory-egress-ui.js 整块渲染(同 setting-ops-ui.js 的挂法);
+           服务端没接这项能力时保持隐藏。紧挨着「管家记得你什么」:那块回答「它记了什么」,
+           这块回答「谁还能读到」。 -->
+      <div class="me-credentials" id="me-memory-egress" hidden></div>
       </details>
     </section>
 

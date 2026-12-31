@@ -48,6 +48,7 @@ import { handleMePanelRoute, type MePanelDataSurface, type MePanelSurface } from
 import { handleMeWebPushRoute, type MeNativePushSurface, type MeWebPushSurface } from './push-routes.js'
 import { handleMeDeviceRoute, type MeDeviceSurface } from './device-routes.js'
 import { handleMeExchangeRoute, type MeExchangeSurface } from './exchange-routes.js'
+import { handleMeEgressRoute, type MeEgressSurface } from './me-egress-routes.js'
 import { readRawBody } from './uploads-routes.js'
 
 import type { Hub } from '@gotong/core'
@@ -434,6 +435,8 @@ export interface HandleMeRouteCtx {
   devices: MeDeviceSurface | undefined
   /** EXCH-M1 — envelope import/export; undefined → GET {available:false}, POSTs 503. */
   meExchange: MeExchangeSurface | undefined
+  /** 记忆出口的成员自助(规则 / 钥匙 / 访问记录);undefined → GET {available:false},写接口 503。 */
+  meEgress: MeEgressSurface | undefined
   /** SHELL-M1 — proxy-trust switch; the pairing QR encodes a request-derived origin. */
   trustProxy: boolean
   /**
@@ -785,6 +788,7 @@ export async function handleMeRoute(
   if (path.startsWith('/api/me/push') && (await handleMeWebPushRoute({ webPush: ctx.webPush, nativePush: ctx.nativePush }, req, res, method, path, userId))) return
   // SHELL-M1 — app device pairing (implementation in device-routes.ts, 控预算).
   if (path.startsWith('/api/me/devices') && (await handleMeDeviceRoute({ devices: ctx.devices, trustProxy: ctx.trustProxy }, req, res, method, path, userId))) return
+  if (path.startsWith('/api/me/egress') && (await handleMeEgressRoute({ egress: ctx.meEgress, limit: (action) => checkMeRateLimit(ctx, userId, action) }, req, res, method, path, userId))) return
   // EXCH-M1 — 标准交付物信封导入/导出 (implementation in exchange-routes.ts, 控预算).
   // The import target resolves through the SAME resolveMeWorkflow gate dispatch
   // uses. Narrowing on v4.role does not survive into the closures — capture it

@@ -164,6 +164,29 @@ export class MemoryEgressService {
     return this.store.readLog(userId, limit)
   }
 
+  /**
+   * 钥匙被吊销之后,把它留下的东西清掉:开着的窗口、待批记录、冷却、当天的申请次数,以及
+   * 内存里的限流和用量。收件箱里它名下还没批的那一项不在这里删——成员去批的时候会被告知
+   * 「已失效」(broker 在状态里找不到对应的待批,就不开窗口)。
+   */
+  async forgetKey(userId: string, credentialId: string): Promise<void> {
+    this.calls.delete(credentialId)
+    this.limitedLoggedAt.delete(credentialId)
+    this.usage.delete(credentialId)
+    await this.store.updateState(userId, (state) => {
+      const had =
+        Object.hasOwn(state.windows, credentialId) ||
+        Object.hasOwn(state.cooldowns, credentialId) ||
+        Object.hasOwn(state.asks, credentialId) ||
+        state.pending.some((p) => p.key === credentialId)
+      delete state.windows[credentialId]
+      delete state.cooldowns[credentialId]
+      delete state.asks[credentialId]
+      state.pending = state.pending.filter((p) => p.key !== credentialId)
+      return { write: had, result: undefined }
+    })
+  }
+
   /** 这把钥匙此刻的范围:可搜的来源,和可以申请的来源。 */
   async scope(caller: EgressCaller): Promise<EgressScope> {
     const [policy, state] = await Promise.all([

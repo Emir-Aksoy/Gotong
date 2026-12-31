@@ -9,10 +9,11 @@
 import type { Hub, Logger } from '@gotong/core'
 import type { IdentityStore } from '@gotong/identity'
 import type { InboxStore } from '@gotong/inbox'
-import type { MemoryEgressSurface } from '@gotong/web'
+import type { MeEgressSurface, MemoryEgressSurface } from '@gotong/web'
 import type { ButlerPushResult } from './butler-reachable.js'
 import type { ButlerUserActivity } from './butler-user-activity.js'
 import { MemoryEgressApproval } from './memory-egress-approval.js'
+import { MemoryEgressPanel } from './memory-egress-panel.js'
 import { MemoryEgressServer } from './memory-egress-server.js'
 import { MemoryEgressService } from './memory-egress-service.js'
 
@@ -32,7 +33,10 @@ export interface MemoryEgressWiringDeps {
 }
 
 export interface MemoryEgressSurfaces {
+  /** `POST /mcp/memory`——外部 agent 进来的那扇门。 */
   memoryEgress?: MemoryEgressSurface
+  /** `/api/me/egress*`——成员自己管这扇门的面板。 */
+  meEgress?: MeEgressSurface
 }
 
 /**
@@ -55,5 +59,6 @@ export function buildMemoryEgressSurfaces(deps: MemoryEgressWiringDeps): MemoryE
     deps.hub.register(access)
   }
   const server = new MemoryEgressServer({ identity: deps.identity, service, ...(access ? { access } : {}), logger })
-  return { memoryEgress: server }
+  const panel = new MemoryEgressPanel({ identity: deps.identity, service, askAvailable: access !== undefined, logger })
+  return { memoryEgress: server, meEgress: panel }
 }

@@ -12,6 +12,7 @@
  */
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { MemoryEgressSurface } from './memory-egress-routes.js'
+import type { MeEgressSurface } from './me-egress-routes.js'
 import type {
   GrowthReportsAdminSurface,
   Hub,
@@ -506,6 +507,11 @@ export interface WebServerOptions {
    * 专用钥匙只读地搜索和读取记忆片段;鉴权与协议全在 host。缺席时该路径 404。
    */
   memoryEgress?: MemoryEgressSurface
+  /**
+   * 记忆出口的成员自助面板(`/api/me/egress*`):成员本人开关、设规则、生成和吊销钥匙、
+   * 看访问记录。缺席时面板隐藏、写接口 503。
+   */
+  meEgress?: MeEgressSurface
   /**
    * #2-M2 — host-injected hub MCP registry surface. When wired, the
    * `/api/admin/mcp-servers` routes install / list / uninstall MCP

@@ -38,3 +38,11 @@ export type {
   UsageLedgerGroupBy,
 } from './usage-routes.js'
 export { MEMORY_EGRESS_PATH, type MemoryEgressSurface } from './memory-egress-routes.js'
+export type {
+  MeEgressIssueResult,
+  MeEgressKeyView,
+  MeEgressLogView,
+  MeEgressOverview,
+  MeEgressSourceView,
+  MeEgressSurface,
+} from './me-egress-routes.js'
