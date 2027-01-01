@@ -16,6 +16,6 @@
     "ws": "^8.23.4"
   },
   "devDependencies": {
-    "@types/ws": "^8.5.13"
+    "@types/ws": "^8.18.2"
   }
 }

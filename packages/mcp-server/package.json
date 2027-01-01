@@ -38,7 +38,7 @@
     "prepack": "tsc -p tsconfig.json"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "^1.32.1",
+    "@modelcontextprotocol/sdk": "^1.32.3",
     "zod": "^4.6.6"
   },
   "devDependencies": {

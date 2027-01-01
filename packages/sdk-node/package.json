@@ -40,7 +40,7 @@
   },
   "devDependencies": {
     "@gotong/transport-ws": "workspace:*",
-    "@types/ws": "^8.5.13",
+    "@types/ws": "^8.18.2",
     "vitest": "^4.1.12"
   }
 }
