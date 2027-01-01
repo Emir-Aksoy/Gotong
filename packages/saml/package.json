@@ -34,8 +34,8 @@
   },
   "dependencies": {
     "@xmldom/xmldom": "^0.8.15",
-    "xml-crypto": "^6.0.0",
-    "xpath": "^0.0.34"
+    "xml-crypto": "^6.4.0",
+    "xpath": "^0.1.0"
   },
   "devDependencies": {
     "vitest": "^4.1.12"
