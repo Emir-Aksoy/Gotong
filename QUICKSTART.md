@@ -8,7 +8,7 @@
 > [`docs/OVERVIEW.md`](docs/OVERVIEW.md); for the full install matrix, the
 > **Quick start** section of [`README.md`](README.md).
 
-**Prerequisites / 前置**: Node ≥ 20 and [pnpm](https://pnpm.io) for steps 1 & 3.
+**Prerequisites / 前置**: Node ≥ 22 and [pnpm](https://pnpm.io) for steps 1 & 3.
 Step 2 also works with just **Docker** (no Node). Nothing else.
 
 > **In a hurry, don't want to clone? / 不想 clone？** One command boots your own

@@ -29,13 +29,13 @@ updates:
     # human attention.
     ignore:
       # Pin TypeScript / Node @types to whatever the engines field
-      # supports. Bot has been known to push beyond Node 20.
+      # supports. Bot has been known to push beyond Node 22.
       - dependency-name: "typescript"
         update-types: ["version-update:semver-major"]
-      # Pin @types/node to the Node 20 line (matches the engines field /
-      # nvm-managed v20 dev box). The bot keeps proposing @types/node 25; a
+      # Pin @types/node to the Node 22 line (matches the engines field /
+      # .nvmrc). The bot keeps proposing @types/node 25; a
       # major jump there pulls in lib typings for Node APIs we don't run on,
-      # surfacing phantom type breaks. Keep 20.x minor/patch; a real Node
+      # surfacing phantom type breaks. Keep 22.x minor/patch; a real Node
       # upgrade is a deliberate human change, not a weekly bot PR.
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]

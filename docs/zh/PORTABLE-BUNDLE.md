@@ -82,7 +82,7 @@ pnpm --filter @gotong/host deploy --prod <bundle>/app
 
 ### 2. Pinned Node 运行时 = 复制一个 `node` 二进制
 
-把一个 Node v20 可执行文件复制进 `<bundle>/runtime/bin/node`。macOS 的官方 Node
+把一个 Node v22 可执行文件复制进 `<bundle>/runtime/bin/node`。macOS 的官方 Node
 二进制是自包含的（ICU 等都在里面），复制单个文件即可。默认复制**构建机当前的
 `node`**（免下载，避开跨国 CDN 下载不稳）；也可以 `--node <path>` 指定官方
 tarball 解出来的二进制。

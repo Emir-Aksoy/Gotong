@@ -39,7 +39,7 @@ const HOST_PKG = '@gotong/host'
 const CHECK_PKG = '@gotong/host/check'
 
 /** Repo `engines.node` floor — keep in sync with the workspace package.json. */
-const MIN_NODE_MAJOR = 20
+const MIN_NODE_MAJOR = 22
 
 export type CheckLevel = 'ok' | 'warn' | 'error'
 

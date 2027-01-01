@@ -137,7 +137,7 @@ ws://192.168.1.42:4000            ← remote agent
 
 - Linux VPS（1 vCPU / 1 GB RAM 撑得住几十个用户）
 - 你能控的域名，DNS 指向 VPS。比如 `hub.example.com` 和 `hub-ws.example.com`。
-- Node 20 LTS + pnpm 9
+- Node 22 LTS + pnpm 9
 - Caddy 2（`apt install caddy`）
 - 一个非 root 的系统用户（`gotong`）持有 `/srv/gotong-data`
 
@@ -222,14 +222,12 @@ WantedBy=multi-user.target
 > # 如果你 `pnpm install -g @gotong/host`（或将来发布到 registry 之后）：
 > ExecStart=/usr/bin/env gotong-host
 >
-> # 想完全跳过构建步骤 —— 要求 Node 22+：
+> # 想完全跳过构建步骤（直接跑 TypeScript 源码）：
 > ExecStart=/usr/bin/env node --experimental-strip-types /opt/gotong/packages/host/src/main.ts
 >
-> # 走 tsx 从源码跑（兼容 Node 20，但多一个全局依赖）：
+> # 走 tsx 从源码跑（多一个全局依赖）：
 > ExecStart=/usr/bin/env tsx /opt/gotong/packages/host/src/main.ts
 > ```
->
-> `--experimental-strip-types` 要求 **Node 22+** —— 在 Node 20 上启动就 `bad option: --experimental-strip-types`，除非你已经部署了 Node 22 否则别选它。
 
 ### C.5 Caddyfile
 

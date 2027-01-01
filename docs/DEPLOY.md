@@ -177,7 +177,7 @@ distros.
 - Linux VPS (1 vCPU / 1 GB RAM handles dozens of users comfortably)
 - A domain you control with DNS pointed at the VPS. Example:
   `hub.example.com` and `hub-ws.example.com`.
-- Node 20 LTS + pnpm 9
+- Node 22 LTS + pnpm 9
 - Caddy 2 (`apt install caddy`)
 - A non-root system user (`gotong`) that owns `/srv/gotong-data`
 
@@ -267,16 +267,12 @@ WantedBy=multi-user.target
 > # If you `pnpm install -g @gotong/host` (or once it's on a registry):
 > ExecStart=/usr/bin/env gotong-host
 >
-> # Skip the build step entirely — requires Node 22+:
+> # Skip the build step entirely (runs the TypeScript source):
 > ExecStart=/usr/bin/env node --experimental-strip-types /opt/gotong/packages/host/src/main.ts
 >
-> # Run from source via tsx (Node 20 friendly, extra global dep):
+> # Run from source via tsx (extra global dep):
 > ExecStart=/usr/bin/env tsx /opt/gotong/packages/host/src/main.ts
 > ```
->
-> `--experimental-strip-types` requires **Node 22+** — on Node 20 the
-> process exits immediately with `bad option: --experimental-strip-types`,
-> so don't pick it unless you've actually deployed Node 22.
 
 ### C.5 Caddyfile
 

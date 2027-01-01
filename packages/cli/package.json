@@ -45,7 +45,7 @@
     "@gotong/protocol": "workspace:*",
     "@gotong/workflow": "workspace:*",
     "qrcode-terminal": "^0.12.0",
-    "tar": "^7.5.24",
+    "tar": "^8.2.1",
     "ws": "^8.23.4"
   },
   "devDependencies": {

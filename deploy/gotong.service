@@ -28,9 +28,9 @@ EnvironmentFile=/etc/gotong.env
 #   ExecStart=/usr/bin/env gotong-host
 #     （已 `pnpm install -g @gotong/host` 时）
 #   ExecStart=/usr/bin/env node --experimental-strip-types /opt/gotong/packages/host/src/main.ts
-#     （跳过构建；要求 Node 22+ —— Node 20 上启动即 `bad option`，别选）
+#     （跳过构建，直接跑 TypeScript 源码）
 #   ExecStart=/usr/bin/env tsx /opt/gotong/packages/host/src/main.ts
-#     （从源码跑，兼容 Node 20，但多一个全局依赖）
+#     （从源码跑，多一个全局依赖）
 ExecStart=/usr/bin/env node /opt/gotong/packages/host/dist/main.js
 Restart=always
 RestartSec=5

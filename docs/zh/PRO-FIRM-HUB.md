@@ -113,7 +113,7 @@
 对照仓库的 FUN 承重门(`QUICKSTART.md` 五分钟漏斗 + `scripts/first-result-smoke.mjs`)
 设计:**每个承诺是一条独立可见的时刻**,任何一条不亮就算不通过。
 
-**前置**:一台能跑 Docker 的电脑(或 Node ≥ 20),一个 DeepSeek key,hub 里建好至少两个
+**前置**:一台能跑 Docker 的电脑(或 Node ≥ 22),一个 DeepSeek key,hub 里建好至少两个
 成员(一个 member 当顾问、一个 owner/admin 当负责人)。**全程不写代码、不手改配置文件。**
 
 | 时段 | 做什么 | 必须看见什么(可见时刻) |

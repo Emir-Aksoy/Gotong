@@ -44,7 +44,7 @@ PREFIX="/opt/gotong"          # where the built checkout lives (WorkingDirectory
 SPACE="/srv/gotong-data"      # GOTONG_SPACE — the persistent data dir (ReadWritePaths)
 ENV_FILE="/etc/gotong.env"    # systemd EnvironmentFile
 SERVICE_USER="gotong"
-NODE_MAJOR="20"                # repo engines: node >=20 (LTS)
+NODE_MAJOR="22"                # repo engines: node >=22 (LTS)
 SOURCE_DIR=""                  # checkout to build from (default: this script's repo)
 REPO_URL="https://github.com/Emir-Aksoy/Gotong.git"
 DO_CLONE=""                    # --clone: fetch the public repo into $PREFIX first

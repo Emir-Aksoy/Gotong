@@ -166,7 +166,7 @@ Decisions (updated 2026-06-08) — each is independent and any can stay
       v6 prebuild-libc detection issue with `better-sqlite3@12`
       resolves upstream.
 - [x] Decide on a CI provider — GitHub Actions, live in
-      `.github/workflows/ci.yml`. Three jobs now: Node 20/22 (`pnpm
+      `.github/workflows/ci.yml`. Three jobs now: Node 22 (`pnpm
       -r build typecheck test`), Python 3.10/3.11/3.12 (`pytest
       python-sdk`), and the production Docker image smoke build
       added 2026-05-17 (catches `pnpm-workspace.yaml` vs Dockerfile

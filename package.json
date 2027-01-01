@@ -6,7 +6,7 @@
   "description": "Gotong (gotong-royong — the whole village shoulders the work together): a framework for orchestrating agent clusters and humans as collaborative participants.",
   "license": "MIT",
   "engines": {
-    "node": ">=20"
+    "node": ">=22"
   },
   "packageManager": "pnpm@9.15.4",
   "scripts": {
@@ -120,17 +120,15 @@
   },
   "devDependencies": {
     "typescript": "^5.6.0",
-    "@types/node": "^20.19.43",
+    "@types/node": "^22.20.8",
     "tsx": "^4.23.1",
-    "verdaccio": "~6.8.0",
+    "verdaccio": "^6.11.6",
     "vite": "^8.3.7",
     "hono": "^4.13.26"
   },
   "pnpm": {
     "overrides": {
       "qs": "^6.16.0",
-      "uuid": "^11.1.1",
-      "js-yaml": "^4.3.3",
       "@hono/node-server": "~2.1.13",
       "hono": "^4.13.26",
       "fast-uri": "^3.1.7",
@@ -141,15 +139,15 @@
       "handlebars": "^4.7.10",
       "compression": "^1.8.2",
       "http-cache-semantics": "^4.3.0",
-      "brace-expansion@2": "^2.1.7",
-      "postcss": "^8.5.23",
+      "postcss": "^8.5.35",
       "body-parser@1": "^1.20.9",
       "body-parser@2": "^2.4.0",
       "image-size": "^2.0.4",
       "follow-redirects": "^1.16.2",
       "cross-spawn": "^7.1.1",
       "protobufjs": "^7.6.6",
-      "semver@7": "^7.8.6"
+      "semver@7": "^7.8.6",
+      "minimatch": "^11.0.25"
     }
   }
 }

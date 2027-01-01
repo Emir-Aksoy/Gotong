@@ -41,7 +41,7 @@ import { runCli } from '../src/main.js'
 function greenDeps(over: Partial<DoctorDeps> = {}): DoctorDeps {
   return {
     env: { ANTHROPIC_API_KEY: 'present' },
-    nodeVersion: '20.11.0',
+    nodeVersion: '22.11.0',
     resolveHost: () => '/fake/node_modules/@gotong/host/dist/index.js',
     probePort: async () => ({ status: 'free' }),
     probePath: async () => 'writable',
@@ -77,7 +77,7 @@ describe('collectChecks — verdicts', () => {
   })
 
   it('flags an old Node as a blocker', async () => {
-    const checks = await collectChecks(greenDeps({ nodeVersion: '18.20.0' }))
+    const checks = await collectChecks(greenDeps({ nodeVersion: '20.20.2' }))
     expect(levelOf(checks, 'Node.js')).toBe('error')
     expect(checks.find((c) => c.label === 'Node.js')?.detail).toContain('older than')
   })
@@ -540,7 +540,7 @@ describe('perimeterChecks — network-facing only', () => {
     const writes: string[] = []
     const deps: DoctorDeps = {
       env: { GOTONG_HOST: '0.0.0.0', GOTONG_SPACE: '.gotong' },
-      nodeVersion: '20.0.0',
+      nodeVersion: '22.0.0',
       resolveHost: () => '/x',
       probePort: async () => ({ status: 'free' }),
       probePath: async () => 'writable',
@@ -560,7 +560,7 @@ describe('perimeterChecks — network-facing only', () => {
     const writes: string[] = []
     const deps: DoctorDeps = {
       env: { GOTONG_SPACE: '.gotong' },
-      nodeVersion: '20.0.0',
+      nodeVersion: '22.0.0',
       resolveHost: () => '/x',
       probePort: async () => ({ status: 'free' }),
       probePath: async () => 'writable',

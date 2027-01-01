@@ -120,7 +120,7 @@ macOS arm64 this round. Full write-up: [`docs/zh/PORTABLE-BUNDLE.md`](docs/zh/PO
 ### Get running in 30 seconds — pick one
 
 ```bash
-# A. npx (fastest — Node ≥ 20, nothing to clone)
+# A. npx (fastest — Node ≥ 22, nothing to clone)
 npx gotong start
 # → boots the full hub; first run pulls the closure once (~160MB), later runs are instant
 

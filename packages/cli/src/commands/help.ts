@@ -92,7 +92,7 @@ reads — WITHOUT booting it — and prints, per check, ✓ / ⚠ / ✖ with a f
 Run it first when \`start\` won't come up and you don't know why.
 
 Checks:
-  - Node.js >= 20
+  - Node.js >= 22
   - @gotong/host resolvable (or how to install it)
   - GOTONG_WEB_PORT / GOTONG_WS_PORT actually free to bind
   - GOTONG_SPACE writable (or creatable on first run)

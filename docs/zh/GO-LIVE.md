@@ -169,7 +169,7 @@ pnpm host                               # 或 ./gotong-host（单文件二进制
 （mode `0600`；token 是凭证级的，永不进 `journalctl` / `docker logs`）。两条路都
 **只在这台机器的浏览器里打开**（loopback，别人开不了）。
 
-> 不想 clone 仓库？`npx gotong start` 直接从 npm 起同一个 host（Node ≥ 20 即可；
+> 不想 clone 仓库？`npx gotong start` 直接从 npm 起同一个 host（Node ≥ 22 即可；
 > 环境变量姿势不变，先 `set -a; . ./.env.local; set +a` 再 npx）。升级走
 > `npm i -g gotong@latest` 或重跑 npx；git checkout 形态则用 `gotong update`。
 
@@ -522,7 +522,7 @@ gotong doctor          # 逐项 ✓/⚠/✖ + 修复建议；退出码 0=无 blo
 gotong doctor --fix    # 先做「安全可逆」的自动修，再复检
 ```
 
-预检 7 项：Node ≥ 20 / `@gotong/host` 可解析 / `GOTONG_WEB_PORT`、`GOTONG_WS_PORT` 真能 bind /
+预检 7 项：Node ≥ 22 / `@gotong/host` 可解析 / `GOTONG_WEB_PORT`、`GOTONG_WS_PORT` 真能 bind /
 `GOTONG_SPACE` 可写（或首启可建）/ `provider=env` 时 `GOTONG_MASTER_KEY` 在 / env 里有没有 LLM
 key。**只报告 env 变量名，绝不打印值**。
 

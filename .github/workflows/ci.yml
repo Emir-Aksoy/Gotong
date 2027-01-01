@@ -93,8 +93,8 @@ jobs:
   # Node — typecheck + test the entire pnpm workspace.
   #
   # Matrix design (kept lean to bound CI cost):
-  #   - ubuntu-latest × node 20 / 22 — Linux is the deploy target, both
-  #     LTS lines we promise to support.
+  #   - ubuntu-latest × node 22 — Linux is the deploy target, and 22 is the
+  #     oldest line we support.
   #   - macos-latest × node 22 — most contributors develop on macOS;
   #     this catches Mach-O / fs-event / native-binding deltas that
   #     wouldn't show on Linux (better-sqlite3 is the usual suspect).
@@ -128,12 +128,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The default matrix is Linux × {20, 22}. `include` adds the
-        # cross-platform smoke runs without expanding into the full
-        # 3-OS × 2-node Cartesian product (which would be 6 jobs for
-        # not much extra coverage).
+        # Linux is the deploy target; `include` adds the macOS / Windows
+        # smoke runs on the same Node line.
         os: [ubuntu-latest]
-        node: ["20", "22"]
+        node: ["22"]
         include:
           - os: macos-latest
             node: "22"

@@ -78,7 +78,7 @@
 ### L0 — 自动化基线回归　【阻塞 · 全自动】
 
 - **目标**：确认当前代码全 workspace 无回归，拿到精确基线数字当对照锚。
-- **前置**：干净工作树（`git status` clean）；Node v20、pnpm；可选 Docker（镜像 smoke）。
+- **前置**：干净工作树（`git status` clean）；Node v22、pnpm；可选 Docker（镜像 smoke）。
 - **步骤**：
   ```bash
   pnpm -r build          # web 测试依赖编译后的 core dist，先 build
